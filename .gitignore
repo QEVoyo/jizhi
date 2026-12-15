@@ -7,7 +7,6 @@
 # ----- 一、密钥与本地配置（关键文件，不上传）-----
 .env
 .env.*
-!.env.example
 *.local
 *.pem
 *.key
@@ -68,3 +67,17 @@ backend/tests/
 backend/sql/
 backend/scripts/
 *.sql
+
+# ----- 七、仅公开前端页面框架：以下目录/内容留在本地，不入库 -----
+backend/
+docs/
+_competition/
+_devtools/
+.env.example
+.idea/
+.streamlit/
+/requirements.txt
+*.docx
+*.pptx
+*.pdf
+

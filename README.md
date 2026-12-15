@@ -1,78 +1,56 @@
-# 基智 · 多智能体学习平台
+# 基智 · 多智能体学习平台（前端页面框架）
 
-> 项目负责人 / 独立开发：欧阳嘉誉（GitHub：[@QEVoyo](https://github.com/QEVoyo)）
-> 在线体验：<https://www.jizhi-learn.com>
+基智是一套多智能体学习平台与全栈 AI 应用，覆盖随堂记录、知识资源库、学科计划、AI 出题 / 批改、小基 AI 伴侣、视频库、评估中心、学程 / 社区、消息中心与管理后台等模块。
 
-基智是一套多智能体学习平台与全栈 AI 应用：以「三飞轮咬合」串起数据与 AI、游戏化留存与智能体编排，覆盖随堂记录、知识资源库、学科计划、AI 出题 / 批改、小基 AI 伴侣、视频库、评估中心、学程 / 社区、消息中心与管理后台等模块。
+> 本仓库仅公开 **前端页面框架**：Vue 3 + Vite 的页面、路由、组件与交互骨架，以及页面渲染所需的图标与静态资源。
+> 后端核心实现、AI 编排与提示词、数据库脚本、题库数据及内部文档均不在本仓库中。
 
-## 技术栈
-
-| 层 | 技术 |
-|---|---|
-| Web 前端 | Vue 3 + Vite + Pinia + Element Plus + ECharts |
-| 移动 / 桌面客户端 | Flutter（Android / Windows，独立工程维护） |
-| 后端 | FastAPI + httpx + asyncio |
-| 数据 | Supabase（PostgreSQL + PostgREST + RLS）、Redis |
-| AI | DeepSeek / 通义千问 / 讯飞语音 · 多智能体 DAG · RAG · 结构化输出 |
-| 部署 | 阿里云服务器 + Nginx + Vercel |
+- 在线体验：<https://www.jizhi-learn.com>
+- 前端技术栈：Vue 3 · Vite · Vue Router · Pinia · Element Plus · ECharts
+- 作者：欧阳嘉誉（GitHub：[@QEVoyo](https://github.com/QEVoyo)）
 
 ## 目录结构
 
 ```text
-project1/
-├── backend/                 # FastAPI 后端
-│   ├── routers/             # 接口路由（含 community 子包）
-│   ├── services/            # 业务服务（编排、出题、漫画、课堂、分享等）
-│   ├── agents/              # 智能体客户端与 runtime（DAG / 工作流 / 事件 / 轨迹）
-│   ├── utils/               # 中间件、限流、安全、日志等通用工具
-│   └── data/                # 本地题库与考纲数据（JSON）
-├── frontend/                # Vue 3 网页端
-│   ├── src/                 # views / components / api / stores / utils 等
-│   ├── public/              # 图标、贴纸、背景与演示资源
-│   └── scripts/             # 构建前脚本（图标同步等）
-├── docs/                    # 项目文档（文档地图见 docs/README.md）
-│   ├── SYSTEM_MANUAL.md     # 系统说明书
-│   ├── PROJECT_LOG.md       # 总日志
-│   ├── logs/                # 每日流水
-│   ├── *_design.md          # 专题设计文档
-│   ├── report/              # 技术报告构建链
-│   ├── whitepaper/          # 白皮书构建链
-│   └── competition_process/ # 流程设计构建链
-└── requirements.txt         # 根依赖
+.
+├── README.md
+├── .gitignore
+└── frontend/
+    ├── index.html
+    ├── package.json / package-lock.json
+    ├── vite.config.js / vercel.json
+    ├── public/              # 图标、贴纸、背景与图片资源
+    ├── scripts/             # 构建前脚本（图标同步）
+    └── src/
+        ├── views/           # 页面（含 admin 管理后台）
+        ├── components/      # 通用组件与业务组件
+        ├── api/             # 接口封装（服务地址由环境变量配置）
+        ├── stores/          # 状态管理
+        ├── router/          # 路由表
+        ├── composables/     # 组合式函数
+        ├── desktop/         # 桌面端窗口与右键菜单
+        ├── shortcuts/       # 快捷键
+        ├── styles/          # 全局样式与主题
+        ├── utils/           # 通用工具
+        └── xiaoji/          # 小基页面框架与状态
 ```
 
-## 仓库文件分类规则
+## 页面与模块
 
-本仓库**只保存源码、文档和构建所需资源**；以下内容由 `.gitignore` 排除，不会上传到 GitHub：
+- 首页 / 小基主界面（对话、思路卡、拍题与语音入口）
+- 随堂记录（课堂会话、笔记与历史版本）
+- 资源库 / 掌握度 / 学科计划 / 出题与批改 / 评估中心
+- 视频库 / 考纲漫画 / 错题本 / 词库
+- 学程 / 社区（动态、好友、排行榜）/ 消息中心
+- 登录 / 注册 / 扫码登录 / 设置 / 外观主题 / 分享页
+- 管理后台（用户、题库、视频、公告、日志、安全等）
 
-| 分类 | 内容 | 处理 |
-|---|---|---|
-| 源代码 / 文档 | `backend/`、`frontend/src`、`frontend/public`、`docs/`、SQL、测试 | 上传 |
-| 依赖清单与模板 | `requirements.txt`、`package.json`、`package-lock.json`、`.env.example`、`vercel.json` | 上传 |
-| **关键文件（敏感）** | `.env`、`.env.local`、`backend/.env`、`frontend/.env*`、证书 / 密钥（`*.pem`、`*.key`、`*.keystore` 等）、`.vercel/`、`.claude/` | **不上传** |
-| **测试 / SQL / 运维脚本** | `backend/tests/`、`backend/sql/`、`backend/scripts/`、根目录 `*.sql` | **不上传**（本地保留） |
-| **生产运行产物** | `backend/static/downloads/`（APK / 安装包）、`backend/tmp_ai/`、`frontend/tmp_ai/`、上传临时目录、运行日志、`*.bak*` 备份 | **不上传** |
-| 构建产物与缓存 | `frontend/dist/`、`node_modules/`、`__pycache__/`、`*.pyc`、`.venv/`、`.pytest_cache/` | **不上传** |
-| 本地工具链 | `backend/utils/jdk/`、`backend/utils/mingw/` | **不上传** |
-| 临时脚本 / 输出 | `frontend/_sweep*.py`、`backend/shoot.py`、`frontend/gen_plan_*.json` 等 | **不上传** |
-
-### 本地启动
+## 本地预览（仅前端）
 
 ```bash
-# 1. 后端配置：复制模板并填入自己的密钥
-cp .env.example backend/.env
-
-# 2. 后端
-cd backend
-pip install -r requirements.txt
-python -m uvicorn main:app --reload --port 8000
-
-# 3. 网页端
 cd frontend
 npm ci
 npm run dev
 ```
 
-## 文档
-
-完整文档地图、分层与更新规程见 [`docs/README.md`](docs/README.md)。
+后端接口未随仓库提供；可通过环境变量 `VITE_BACKEND_URL` 指向自己的服务。仅查看页面框架时，前端可独立运行并浏览各路由页面。
