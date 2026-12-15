@@ -25,11 +25,7 @@ project1/
 │   ├── services/            # 业务服务（编排、出题、漫画、课堂、分享等）
 │   ├── agents/              # 智能体客户端与 runtime（DAG / 工作流 / 事件 / 轨迹）
 │   ├── utils/               # 中间件、限流、安全、日志等通用工具
-│   ├── sql/                 # 数据库建表 / 迁移 SQL（按日期与功能归档）
-│   ├── data/                # 本地题库与考纲数据（JSON）
-│   ├── scripts/             # 数据导入与运维脚本
-│   ├── tests/               # 后端回归测试（独立脚本，可直接 python 运行）
-│   └── static/downloads/    # 安装包下载目录（不进仓库，由服务器托管）
+│   └── data/                # 本地题库与考纲数据（JSON）
 ├── frontend/                # Vue 3 网页端
 │   ├── src/                 # views / components / api / stores / utils 等
 │   ├── public/              # 图标、贴纸、背景与演示资源
@@ -42,8 +38,7 @@ project1/
 │   ├── report/              # 技术报告构建链
 │   ├── whitepaper/          # 白皮书构建链
 │   └── competition_process/ # 流程设计构建链
-├── requirements.txt         # 根依赖
-└── *.sql                    # 早期数据库迁移脚本
+└── requirements.txt         # 根依赖
 ```
 
 ## 仓库文件分类规则
@@ -55,6 +50,7 @@ project1/
 | 源代码 / 文档 | `backend/`、`frontend/src`、`frontend/public`、`docs/`、SQL、测试 | 上传 |
 | 依赖清单与模板 | `requirements.txt`、`package.json`、`package-lock.json`、`.env.example`、`vercel.json` | 上传 |
 | **关键文件（敏感）** | `.env`、`.env.local`、`backend/.env`、`frontend/.env*`、证书 / 密钥（`*.pem`、`*.key`、`*.keystore` 等）、`.vercel/`、`.claude/` | **不上传** |
+| **测试 / SQL / 运维脚本** | `backend/tests/`、`backend/sql/`、`backend/scripts/`、根目录 `*.sql` | **不上传**（本地保留） |
 | **生产运行产物** | `backend/static/downloads/`（APK / 安装包）、`backend/tmp_ai/`、`frontend/tmp_ai/`、上传临时目录、运行日志、`*.bak*` 备份 | **不上传** |
 | 构建产物与缓存 | `frontend/dist/`、`node_modules/`、`__pycache__/`、`*.pyc`、`.venv/`、`.pytest_cache/` | **不上传** |
 | 本地工具链 | `backend/utils/jdk/`、`backend/utils/mingw/` | **不上传** |

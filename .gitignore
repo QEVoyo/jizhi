@@ -62,3 +62,9 @@ frontend/_sweep_surface.py
 frontend/gen_plan_resp.json
 frontend/gen_plan_test.json
 frontend/routes.json
+
+# ----- 六、测试、SQL 与运维脚本（开发/生产自用，不随产品上传）-----
+backend/tests/
+backend/sql/
+backend/scripts/
+*.sql
