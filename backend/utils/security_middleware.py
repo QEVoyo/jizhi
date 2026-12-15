@@ -41,8 +41,9 @@ user_id 从哪来 —— 这里有个不能图省事的地方
 当前覆盖与不覆盖
 ----------------
 覆盖：HTTP 请求。
-不覆盖：WebSocket（/xiaoji/asr-ws 是**无鉴权**的语音转写，值得单独处理；
-        WS 没有 HTTP 响应模型，限流方式不一样，见 TASKS 第 5 步）。
+不覆盖：WebSocket（WS 没有 HTTP 响应模型，限流方式不一样）。
+        /xiaoji/asr-ws 已改为 query token 验签，并在 2026-12-14 补上
+        「每次连接扣一次 AI 配额」；它不在本中间件的 HTTP 限流内。
 """
 
 from __future__ import annotations

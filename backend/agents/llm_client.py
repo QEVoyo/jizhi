@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 from pathlib import Path
 from logging_config import logger
 from utils import gen_audit, llm_usage
+from agents.runtime import events as run_events
 
 # 加载环境变量
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -77,8 +78,14 @@ def call_llm(messages, temperature=0.7, use_cache=True, purpose="unknown"):
                             started=started, error=e)
         raise
     logger.info("=== llm_stream 返回了 ===")  # 加这行
-    content = response.choices[0].message.content
-    llm_usage.add(_PROVIDER, get_model(), getattr(response, "usage", None))
+    message = response.choices[0].message
+    content = message.content
+    # 思考过程单独记录；默认只落 preview/hash，全文需 AGENT_THINKING_FULL=1。
+    run_events.emit_thinking(
+        _PROVIDER, get_model(), purpose,
+        getattr(message, "reasoning_content", "") or "")
+    llm_usage.add(_PROVIDER, get_model(), getattr(response, "usage", None),
+                  purpose=purpose)
     gen_audit.note_ok(provider=_PROVIDER, model=get_model(), purpose=purpose,
                       started=started, output=content)
     return content
@@ -88,6 +95,7 @@ def call_llm_stream(messages, temperature=0.7, purpose="unknown"):
     logger.info("🔥 call_llm_stream 被调用了")
     started = time.perf_counter()
     buf: list = []
+    reasoning_buf: list = []
     try:
         client = OpenAI(api_key=get_api_key(), base_url=get_base_url(), timeout=60.0)
         response = client.chat.completions.create(
@@ -106,20 +114,32 @@ def call_llm_stream(messages, temperature=0.7, purpose="unknown"):
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
-            if delta and delta.content:
+            if not delta:
+                continue
+            # thinking 模式的推理片段：只记录，不作为正文 yield。
+            rc = getattr(delta, "reasoning_content", None)
+            if rc:
+                reasoning_buf.append(rc)
+            if delta.content:
                 buf.append(delta.content)
                 yield delta.content
     except GeneratorExit:
         # 消费方提前断开（用户切页面 / 关掉对话框）。
         # 模型那边**已经烧过一次**了 —— 不记的话统计会系统性偏低。
+        run_events.emit_thinking(
+            _PROVIDER, get_model(), purpose, "".join(reasoning_buf), aborted=True)
         gen_audit.note_ok(provider=_PROVIDER, model=get_model(), purpose=purpose,
                           started=started, output="".join(buf),
                           detail={"aborted": True})
         raise
     except Exception as e:
+        run_events.emit_thinking(
+            _PROVIDER, get_model(), purpose, "".join(reasoning_buf), aborted=True)
         gen_audit.note_fail(provider=_PROVIDER, model=get_model(), purpose=purpose,
                             started=started, error=e)
         raise
+    run_events.emit_thinking(
+        _PROVIDER, get_model(), purpose, "".join(reasoning_buf))
     gen_audit.note_ok(provider=_PROVIDER, model=get_model(), purpose=purpose,
                       started=started, output="".join(buf))
 
@@ -155,8 +175,13 @@ def call_llm_vision(image_url, prompt="请描述这张图片的内容", temperat
         gen_audit.note_fail(provider=_PROVIDER, model=get_vision_model(),
                             purpose=purpose, started=started, error=e)
         raise
-    content = response.choices[0].message.content
-    llm_usage.add(_PROVIDER, get_vision_model(), getattr(response, "usage", None))
+    message = response.choices[0].message
+    content = message.content
+    run_events.emit_thinking(
+        _PROVIDER, get_vision_model(), purpose,
+        getattr(message, "reasoning_content", "") or "")
+    llm_usage.add(_PROVIDER, get_vision_model(), getattr(response, "usage", None),
+                  purpose=purpose)
     gen_audit.note_ok(provider=_PROVIDER, model=get_vision_model(), purpose=purpose,
                       started=started, output=content)
     return content
@@ -166,6 +191,7 @@ def call_llm_vision_stream(image_url, prompt="请描述这张图片的内容", t
     """DeepSeek 视觉模型 - 流式图片理解"""
     started = time.perf_counter()
     buf: list = []
+    reasoning_buf: list = []
     try:
         client = OpenAI(api_key=get_api_key(), base_url=get_base_url(), timeout=60.0)
         response = client.chat.completions.create(
@@ -191,17 +217,30 @@ def call_llm_vision_stream(image_url, prompt="请描述这张图片的内容", t
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
-            if delta and delta.content:
+            if not delta:
+                continue
+            rc = getattr(delta, "reasoning_content", None)
+            if rc:
+                reasoning_buf.append(rc)
+            if delta.content:
                 buf.append(delta.content)
                 yield delta.content
     except GeneratorExit:
+        run_events.emit_thinking(
+            _PROVIDER, get_vision_model(), purpose,
+            "".join(reasoning_buf), aborted=True)
         gen_audit.note_ok(provider=_PROVIDER, model=get_vision_model(), purpose=purpose,
                           started=started, output="".join(buf),
                           detail={"aborted": True})
         raise
     except Exception as e:
+        run_events.emit_thinking(
+            _PROVIDER, get_vision_model(), purpose,
+            "".join(reasoning_buf), aborted=True)
         gen_audit.note_fail(provider=_PROVIDER, model=get_vision_model(),
                             purpose=purpose, started=started, error=e)
         raise
+    run_events.emit_thinking(
+        _PROVIDER, get_vision_model(), purpose, "".join(reasoning_buf))
     gen_audit.note_ok(provider=_PROVIDER, model=get_vision_model(), purpose=purpose,
                       started=started, output="".join(buf))

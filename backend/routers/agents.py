@@ -3,8 +3,14 @@
 前缀 `/agents`，全部需登录：
   POST /agents/runs                创建 run（后台执行）
   GET  /agents/runs                运行列表
-  GET  /agents/runs/{id}           run + steps + messages
-  GET  /agents/runs/{id}/events    SSE（fetch + Authorization 消费）
+  GET  /agents/runs/{id}           run + steps + messages + events
+  GET  /agents/runs/{id}/events    SSE（fetch + Authorization 消费，旧版轮询）
+  GET  /agents/runs/{id}/events/history   事件历史（after_id 分页）
+  GET  /agents/runs/{id}/events/stream    SSE 增量（after_id 游标）
+  GET  /agents/runs/{id}/verification     验收结论
+  GET  /agents/runs/{id}/trajectory       轨迹投影（可按 phase 筛选）
+  GET  /agents/runs/{id}/comparison       同源运行对比
+  POST /agents/runs/{id}/fork             从某节点分叉重跑
   POST /agents/runs/{id}/cancel    取消
   GET  /agents/workflows           工作流模板
   GET  /agents/defs                Agent / Tool 定义
@@ -41,6 +47,13 @@ router = APIRouter()
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+async def _heartbeat_run(run_id: str, interval: float = 30.0) -> None:
+    """运行期间定期写 heartbeat_at，供孤儿 run 扫描判断（2026-12-02）。"""
+    while True:
+        await asyncio.sleep(interval)
+        await store.update_run(run_id, heartbeat_at=_now())
 
 
 def _budget_for(workflow_key: str) -> RunBudget:
@@ -147,26 +160,30 @@ async def create_run(user_id: str = Query(...),
 
 
 async def _execute_run(run_id: str, user_id: str, workflow_key: str,
-                       input_data: dict, mode: str) -> None:
+                       input_data: dict, mode: str,
+                       resume: Optional[dict] = None) -> None:
     """进程内 DAG 也遵守每用户串行：排队时让位，轮到再跑。"""
     from services import task_queue
     guard = await task_queue.serial_guard(run_id, user_id)
     if guard == "defer":
         async def _retry_later():
             await asyncio.sleep(2)
-            await _execute_run(run_id, user_id, workflow_key, input_data, mode)
+            await _execute_run(run_id, user_id, workflow_key, input_data,
+                               mode, resume=resume)
         asyncio.create_task(_retry_later())
         return
     if guard == "stop":
         return
     try:
-        await _execute_run_body(run_id, user_id, workflow_key, input_data, mode)
+        await _execute_run_body(run_id, user_id, workflow_key, input_data,
+                                mode, resume=resume)
     finally:
         await task_queue.release_user_lock(user_id, run_id)
 
 
 async def _execute_run_body(run_id: str, user_id: str, workflow_key: str,
-                            input_data: dict, mode: str) -> None:
+                            input_data: dict, mode: str,
+                            resume: Optional[dict] = None) -> None:
     # 建 run 和真正开跑之间可能有暂停/删除/取消；先确认它还该跑。
     current = await store.get_run(run_id, user_id)
     if not current or current.get("status") in ("cancelled", "paused"):
@@ -177,16 +194,30 @@ async def _execute_run_body(run_id: str, user_id: str, workflow_key: str,
         run_id=run_id, user_id=user_id, workflow_key=workflow_key,
         input=input_data or {}, mode=mode, budget=_budget_for(workflow_key),
     )
+    if resume:
+        ctx.resume_done = {str(k) for k in (resume.get("done_nodes") or []) if k}
+        ctx.resume_state = dict(resume.get("state") or {})
+    started_at = _now()
     await store.update_run(
-        run_id, status="running", started_at=_now(),
-        progress=5, stage="running")
+        run_id, status="running", started_at=started_at,
+        heartbeat_at=started_at, progress=5, stage="running")
     # LLM token/成本记账（2026-11-13）：只在这个 run 的上下文里累计；
     # cost_sink 让预算在调用发生时就能看到成本，而不是收尾才补。
     usage_token = llm_usage.start(cost_sink=ctx.budget.spend)
+    beat_task = asyncio.create_task(_heartbeat_run(run_id))
     try:
-        result = await execute(wf, ctx)
-    except Exception as e:                       # execute 内部已兜底，这里是最后一道
-        result = {"status": "failed", "output": ctx.state, "error": str(e)[:800]}
+        try:
+            result = await execute(wf, ctx)
+        except Exception as e:                   # execute 内部已兜底，这里是最后一道
+            result = {"status": "failed", "output": ctx.state, "error": str(e)[:800]}
+    finally:
+        beat_task.cancel()
+        try:
+            await beat_task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
     usage = llm_usage.stop(usage_token)
 
     # 执行期间可能被删除；get_run 会过滤 deleted_at，删了就不再写回
@@ -229,6 +260,16 @@ async def _execute_run_body(run_id: str, user_id: str, workflow_key: str,
     if usage.get("unpriced_calls"):
         logger.info(f"[agents] {run_id} 有 {usage['unpriced_calls']} 次调用未登记价格，"
                     f"成本可能偏低")
+    # 运行级验收结论（2026-12-02）：先写结论、再切终态，保证前端看到
+    # completed 时验收卡已经可读（前端轮询见到终态就停）。
+    # 独立 PATCH：旧库缺列时只影响验收结论，不影响下面的状态写回。
+    try:
+        from agents.runtime.verification import build_run_verification
+        verdict = build_run_verification(output, final_status, workflow_key)
+        if verdict:
+            await store.set_run_verification(run_id, verdict)
+    except Exception as e:
+        logger.info(f"[agents] 写验收结论失败（不影响 run）: {e}")
     await store.update_run(
         run_id,
         status=final_status,
@@ -327,6 +368,7 @@ async def run_events(run_id: str, user_id: str = Query(...),
     async def gen():
         seen_steps: set = set()
         seen_msgs: set = set()
+        seen_events: set = set()
         last_status = None
         # 最长 5 分钟；超时也发 done，避免前端永久挂起
         for _ in range(300):
@@ -345,6 +387,11 @@ async def run_events(run_id: str, user_id: str = Query(...),
                 if mid not in seen_msgs:
                     seen_msgs.add(mid)
                     yield _sse("message", m)
+            for ev in bundle.get("events") or []:
+                eid = ev.get("id")
+                if eid is not None and eid not in seen_events:
+                    seen_events.add(eid)
+                    yield _sse("event", ev)
             status = run.get("status")
             if status != last_status:
                 last_status = status
@@ -354,6 +401,160 @@ async def run_events(run_id: str, user_id: str = Query(...),
                 return
             await asyncio.sleep(0.8)
         yield _sse("done", {"status": "timeout"})
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    })
+
+
+@router.get("/runs/{run_id}/events/history")
+async def run_event_history(run_id: str, user_id: str = Query(...),
+                            after_id: int = Query(0, ge=0),
+                            before_id: int = Query(0, ge=0),
+                            limit: int = Query(200, ge=1, le=500),
+                            current_user: str = Depends(get_current_user)):
+    """事件历史（双向分页）。
+
+    - `after_id`：取该 id 之后的事件（向前翻，增量场景）；
+    - `before_id`：取该 id 之前的事件（加载更早）；
+    - 两者不能同时传；返回按 id 升序。
+    返回 `first_id / last_id / has_more`；`has_more` 对 before_id 生效。
+    """
+    verify_user_match(user_id, current_user)
+    if after_id > 0 and before_id > 0:
+        raise HTTPException(status_code=400, detail="after_id 与 before_id 不能同时使用")
+    run = await store.get_run(run_id, user_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    rows = await store.get_events(
+        run_id, limit=limit, after_id=after_id, before_id=before_id,
+        ascending=True)
+    first_id = before_id or after_id
+    last_id = after_id
+    if rows:
+        try:
+            first_id = int(rows[0].get("id") or first_id)
+            last_id = max(last_id, int(rows[-1].get("id") or 0))
+        except (TypeError, ValueError):
+            pass
+    return {
+        "events": rows,
+        "first_id": first_id,
+        "last_id": last_id,
+        "has_more": before_id > 0 and len(rows) >= limit,
+        "limit": limit,
+    }
+
+
+@router.get("/runs/{run_id}/verification")
+async def run_verification(run_id: str, user_id: str = Query(...),
+                           current_user: str = Depends(get_current_user)):
+    """验收结论（可并入 bundle；单独提供便于验收面板按需拉取）。"""
+    verify_user_match(user_id, current_user)
+    run = await store.get_run(run_id, user_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    return {
+        "run_id": run_id,
+        "status": run.get("status"),
+        "verification": run.get("verification"),
+    }
+
+
+@router.get("/runs/{run_id}/trajectory")
+async def run_trajectory(run_id: str, user_id: str = Query(...),
+                         phase: str = Query(""),
+                         limit: int = Query(500, ge=1, le=500),
+                         current_user: str = Depends(get_current_user)):
+    """轨迹投影：事件 → 前端可直接渲染的时间线（可按 phase 筛选）。
+
+    `phase`：run / step / model / thinking / tool / context / verify / route。
+    返回最近 `limit` 条事件的投影与按 phase 的计数。
+    """
+    verify_user_match(user_id, current_user)
+    run = await store.get_run(run_id, user_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    from agents.runtime.trajectory import PHASES, project_trajectory
+    if phase and phase not in PHASES:
+        raise HTTPException(status_code=400, detail="未知轨迹分类")
+    rows = await store.get_events(run_id, limit=limit)
+    return project_trajectory(rows, run, phase)
+
+
+@router.get("/runs/{run_id}/comparison")
+async def run_comparison(run_id: str, user_id: str = Query(...),
+                         current_user: str = Depends(get_current_user)):
+    """同源运行对比：原 run + 重试/断点续跑/分叉。"""
+    verify_user_match(user_id, current_user)
+    run = await store.get_run(run_id, user_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    root = run
+    seen = {str(run.get("id") or "")}
+    for _ in range(5):
+        parent_id = str(root.get("retry_of") or "")
+        if not parent_id or parent_id in seen:
+            break
+        parent = await store.get_run(parent_id, user_id)
+        if not parent:
+            break
+        seen.add(parent_id)
+        root = parent
+    family = await store.list_run_family(str(root.get("id") or run_id), user_id)
+    from agents.runtime.comparison import build_comparison
+    return build_comparison(family, run_id)
+
+
+@router.get("/runs/{run_id}/events/stream")
+async def run_event_stream(run_id: str, user_id: str = Query(...),
+                           after_id: int = Query(0, ge=0),
+                           current_user: str = Depends(get_current_user)):
+    """SSE 增量事件流（2026-12-02）。
+
+    与旧 `/events` 的区别：只按 `id > after_id` 拉新事件，不再每 0.8s
+    重读整包 bundle；`after_id` 由客户端保存，断线重连不丢事件。
+    旧接口保留一个版本周期，前端切换后再下线。
+    """
+    verify_user_match(user_id, current_user)
+
+    async def gen():
+        cursor = int(after_id or 0)
+        last_status = None
+        terminal = ("completed", "failed", "cancelled")
+        grace = None
+        for _ in range(300):
+            run = await store.get_run(run_id, user_id)
+            if not run:
+                yield _sse("error", {"detail": "运行记录不存在"})
+                return
+            rows = await store.get_events(run_id, limit=200, after_id=cursor,
+                                          ascending=True)
+            for ev in rows:
+                try:
+                    cursor = max(cursor, int(ev.get("id") or 0))
+                except (TypeError, ValueError):
+                    pass
+                yield _sse("event", ev)
+            status = run.get("status")
+            if status != last_status:
+                last_status = status
+                yield _sse("run", run)
+            if status in terminal:
+                # 事件是异步批量写的：run 先落终态时 run/end 可能还在队列里，
+                # 给 writer 留一个 flush 窗口再收尾。
+                if rows:
+                    grace = None
+                    continue
+                if grace is None:
+                    grace = asyncio.get_running_loop().time() + 1.2
+                elif asyncio.get_running_loop().time() >= grace:
+                    yield _sse("done", {"status": status, "last_id": cursor})
+                    return
+            await asyncio.sleep(0.8)
+        yield _sse("done", {"status": "timeout", "last_id": cursor})
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={
         "Cache-Control": "no-cache",
@@ -615,13 +816,52 @@ async def remove_run(run_id: str, user_id: str = Query(...),
     return {"success": True}
 
 
+async def _checkpoint_resume(run: dict) -> dict:
+    """从原 run 的检查点 + 已完成 step 的输出还原续跑状态。
+
+    检查点只存 done_nodes；节点输出以 `agent_run_steps.output` 为准。
+    没有可用输出时返回空，调用方回退为整轮重试。
+    """
+    cp = run.get("checkpoint")
+    if isinstance(cp, str):
+        try:
+            cp = json.loads(cp)
+        except (ValueError, TypeError):
+            cp = {}
+    if not isinstance(cp, dict):
+        return {}
+    # 工作流定义变更后，旧节点的输出可能不再兼容；不匹配就不续跑。
+    # 旧版本 checkpoint 没有 workflow_key，按兼容处理。
+    cp_wf = str(cp.get("workflow_key") or "")
+    if cp_wf and cp_wf != str(run.get("workflow_key") or ""):
+        return {}
+    done = {str(k) for k in (cp.get("done_nodes") or []) if k}
+    steps = await store.get_steps(str(run.get("id") or ""))
+    state_all: dict[str, Any] = {}
+    for s in steps or []:
+        if s.get("status") != "completed":
+            continue
+        key = str(s.get("node_key") or "")
+        output = s.get("output")
+        if key and isinstance(output, dict):
+            state_all[key] = output
+    # 没有 checkpoint 的旧 run：用全部已完成 step 作为断点，避免白跑。
+    state = ({k: v for k, v in state_all.items() if k in done}
+             if done else state_all)
+    if not state:
+        return {}
+    return {"done_nodes": sorted(state), "state": state}
+
+
 @router.post("/runs/{run_id}/retry")
 async def retry_run(run_id: str, user_id: str = Query(...),
+                    from_checkpoint: bool = Query(False),
                     current_user: str = Depends(get_current_user)):
     """重试失败/已取消的任务。
 
     上传出题只在「还没落任何题」时允许重试；已有部分产出时宁可让用户重新上传，
-    也不重复写 questions。DAG 用新 run 重跑，保留原失败记录。
+    也不重复写 questions。DAG 默认用新 run 整轮重跑；
+    `from_checkpoint=true` 时跳过已完成节点，从断点续跑。
     """
     verify_user_match(user_id, current_user)
     run = await store.get_run(run_id, user_id)
@@ -631,6 +871,9 @@ async def retry_run(run_id: str, user_id: str = Query(...),
         raise HTTPException(status_code=409, detail="只有失败/已取消的任务可以重试")
 
     job = await _linked_job(run_id, user_id)
+    if job and from_checkpoint:
+        raise HTTPException(
+            status_code=400, detail="上传任务不支持 DAG 断点续跑，请直接重试")
     if job:
         profile = job.get("profile") or {}
         if isinstance(profile, str):
@@ -681,6 +924,12 @@ async def retry_run(run_id: str, user_id: str = Query(...),
     wf = run.get("workflow_key") or ""
     if wf not in WORKFLOWS:
         raise HTTPException(status_code=409, detail="这条任务不能直接重试")
+    resume = None
+    if from_checkpoint:
+        resume = await _checkpoint_resume(run)
+        if not resume:
+            raise HTTPException(
+                status_code=409, detail="没有可用的断点输出，请直接重试")
     new_id = await store.create_run(
         user_id, wf, run.get("mode") or "auto", run.get("input") or {},
         title=run.get("title") or "", kind=run.get("kind") or wf,
@@ -688,8 +937,61 @@ async def retry_run(run_id: str, user_id: str = Query(...),
     if not new_id:
         raise HTTPException(status_code=503, detail="创建重试任务失败")
     asyncio.create_task(_execute_run(
-        new_id, user_id, wf, run.get("input") or {}, run.get("mode") or "auto"))
-    return {"success": True, "run_id": new_id, "status": "queued"}
+        new_id, user_id, wf, run.get("input") or {}, run.get("mode") or "auto",
+        resume=resume))
+    return {
+        "success": True, "run_id": new_id, "status": "queued",
+        "resumed": bool(resume),
+        "resumed_nodes": (resume or {}).get("done_nodes") or [],
+    }
+
+
+@router.post("/runs/{run_id}/fork")
+async def fork_run(run_id: str, user_id: str = Query(...),
+                   until_node: str = Query(...),
+                   current_user: str = Depends(get_current_user)):
+    """从指定节点分叉重跑。
+
+    保留 `until_node` 上游的断点输出，重跑该节点及其下游；
+    新 run 以 `retry_of` 记录来源，input 带 `_fork_from/_fork_until`。
+    """
+    verify_user_match(user_id, current_user)
+    run = await store.get_run(run_id, user_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    if run.get("status") not in ("completed", "failed", "cancelled"):
+        raise HTTPException(status_code=409, detail="任务结束后才能分叉")
+    if await _linked_job(run_id, user_id):
+        raise HTTPException(status_code=400, detail="上传任务不支持分叉重跑")
+    wf_key = run.get("workflow_key") or ""
+    wf = WORKFLOWS.get(wf_key)
+    if not wf:
+        raise HTTPException(status_code=409, detail="这条任务不支持分叉")
+    resume = await _checkpoint_resume(run)
+    if not resume or not (resume.get("done_nodes") or []):
+        raise HTTPException(
+            status_code=409, detail="没有可复用的已完成节点，无法分叉")
+    from agents.runtime.checkpoint import filter_fork_resume
+    try:
+        fork = filter_fork_resume(resume, wf, until_node)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    fork_input = dict(run.get("input") or {})
+    fork_input["_fork_from"] = run_id
+    fork_input["_fork_until"] = until_node
+    title = f"分叉 · {run.get('title') or wf_key} · {until_node}"[:200]
+    new_id = await store.create_run(
+        user_id, wf_key, run.get("mode") or "auto", fork_input,
+        title=title, kind=run.get("kind") or wf_key, retry_of=run_id)
+    if not new_id:
+        raise HTTPException(status_code=503, detail="创建分叉任务失败")
+    asyncio.create_task(_execute_run(
+        new_id, user_id, wf_key, fork_input, run.get("mode") or "auto",
+        resume=fork if fork.get("done_nodes") else None))
+    return {
+        "success": True, "run_id": new_id, "until_node": until_node,
+        "resumed_nodes": fork.get("done_nodes") or [],
+    }
 
 
 class ReorderBody(BaseModel):

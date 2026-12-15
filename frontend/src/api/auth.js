@@ -10,9 +10,9 @@ export function login(loginInput, password) {
     })
 }
 
-// ✅ 修改：注册增加 code 参数
-export function register(email, password, code, nickname) {
-  return request.post('/auth/register', { email, password, code, nickname })
+// 注册：必须携带两份协议的同意标记与版本号（后端会校验并留痕）
+export function register(data) {
+  return request.post('/auth/register', data)
     .then(res => res.data)
 }
 
@@ -64,4 +64,16 @@ export function getUserTheme(userId) {
 
 export function updateUserTheme(userId, data) {
   return request.put('/auth/theme', { user_id: userId, ...data }).then(res => res.data)
+}
+
+// ===== 扫码登录（2026-12-11）=====
+// 电脑 / 网页创建二维码；手机 App 扫码确认；电脑轮询拿凭证。
+export function createQrLogin(data = {}) {
+  return request.post('/auth/qr-login/create', data).then(res => res.data)
+}
+
+export function pollQrLogin(qrId, pollToken) {
+  return request.get(`/auth/qr-login/${qrId}`, {
+    params: { poll_token: pollToken }
+  }).then(res => res.data)
 }

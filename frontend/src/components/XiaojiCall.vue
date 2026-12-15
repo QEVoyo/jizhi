@@ -315,9 +315,29 @@
                   </div>
                 </div>
 
-                <!-- 评价结果 -->
+                <!-- 评价结果：结构化过题（2026-12-03） -->
                 <div v-else-if="msg.is_evaluation" class="evaluation-content">
                   <div class="eval-badge">📊 小基评价</div>
+                  <div v-if="msg.steps?.length" class="eval-steps">
+                    <details
+                      v-for="(step, si) in msg.steps"
+                      :key="step.key || si"
+                      class="eval-step"
+                      :open="si === 0"
+                    >
+                      <summary>
+                        <span class="eval-step-title">{{ step.title }}</span>
+                        <span v-if="step.summary" class="eval-step-summary">{{ step.summary }}</span>
+                      </summary>
+                      <div class="eval-step-body">{{ step.content }}</div>
+                    </details>
+                    <div v-if="msg.answer" class="eval-answer">
+                      <span class="eval-answer-label">答案</span>{{ msg.answer }}
+                    </div>
+                    <div v-if="msg.knowledge_points?.length" class="eval-kps">
+                      <span v-for="kp in msg.knowledge_points" :key="kp" class="eval-kp">{{ kp }}</span>
+                    </div>
+                  </div>
                   <div class="eval-text" v-html="formatEvalText(msg.content)"></div>
                 </div>
 
@@ -353,6 +373,25 @@
                       </div>
                     </div>
                   </template>
+                  <div v-if="msg.role === 'assistant' && msg.content" class="reasoning-wrap">
+                    <button
+                      v-if="!msg.reasoning"
+                      class="reasoning-btn"
+                      :disabled="msg.reasoningLoading"
+                      @click.stop="loadReasoning(msg)"
+                    >
+                      <i class="fas" :class="msg.reasoningLoading ? 'fa-spinner fa-spin' : 'fa-lightbulb'"></i>
+                      {{ msg.reasoningLoading ? '正在整理思路…' : '查看思路' }}
+                    </button>
+                    <div v-else class="reasoning-box">
+                      <div class="reasoning-head" @click.stop="msg.reasoningOpen = !msg.reasoningOpen">
+                        <i class="fas fa-lightbulb"></i>
+                        <span>查看思路</span>
+                        <i class="fas" :class="msg.reasoningOpen ? 'fa-chevron-up' : 'fa-chevron-down'"></i>
+                      </div>
+                      <div v-if="msg.reasoningOpen" class="reasoning-text">{{ msg.reasoning }}</div>
+                    </div>
+                  </div>
                 </template>
 
                 <!-- 队员行动条（2026-09-02）：计划/评估 Agent 的回复带真实跳转入口 -->
@@ -404,6 +443,9 @@
         </button>
         <button class="tool-btn" @click="openSendQuestion" title="发送题目">
           <i class="fas fa-paper-plane"></i>
+        </button>
+        <button class="tool-btn" @click="router.push('/classroom')" title="随堂记录（录屏 + 收音，AI 整理课堂笔记）">
+          <i class="fas fa-book-open"></i>
         </button>
         <button class="tool-btn" :class="{ active: isRecording, recording: isRecording }" @click="toggleRecording" :title="isRecording ? '结束录音' : '语音输入'">
           <i :class="isRecording ? 'fas fa-stop' : 'fas fa-microphone'"></i>
@@ -482,9 +524,6 @@
           <div class="side-greeting-text">
             <div class="side-greeting-title">{{ greetingText() }}<span class="side-greeting-name">，{{ authStore.user?.nickname || '同学' }}</span></div>
             <div class="side-greeting-sub">{{ greetingSub() }}</div>
-            <button class="side-campus-btn" title="启动《龙之城堡》" @click="router.push('/campus')">
-              <i class="fas fa-compass"></i> 去校园
-            </button>
           </div>
         </div>
 
@@ -810,6 +849,13 @@
                 <span class="sq-index">{{ idx + 1 }}.</span>
                 <span class="sq-title">{{ q.title || q.question_content || '未命名题目' }}</span>
                 <span class="sq-type">{{ getTypeName(q.question_type) }}</span>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  :disabled="sending"
+                  @click.stop="walkThroughQuestion(q)"
+                >过一遍</el-button>
               </div>
             </div>
           </div>
@@ -840,14 +886,15 @@ import {
   xiaojiVideoAnalyze,
   getVideoQuota,
   clearXiaojiMessages,
-  evaluateQuestion,
+  evaluateQuestionSteps,
   evaluateSet,
   getXiaojiConfig,
   updateXiaojiConfig,
   xiaojiTts,
   getXiaojiDaily,
   agentGenerate,
-  routeIntent
+  routeIntent,
+  getReasoningSummary
 } from '@/api/xiaoji'
 import { uploadVideo } from '@/api/upload'
 import { getGenerationHistory, getQuestionSets, getQuestionDetail, generateQuestion, saveGenerationHistory } from '@/api/questions'
@@ -984,6 +1031,34 @@ const dialogDisplayText = computed(() => {
   if (chatMode.value === 'bubble') return assistantBubbleText.value
   return ''                                           // 列表模式：回复只看列表
 })
+
+// ===== 查看思路（2026-12-02）：按需整理 2-4 句思路摘要，不展示原始 CoT =====
+async function loadReasoning(msg) {
+  if (!msg || msg.role !== 'assistant' || msg.reasoningLoading) return
+  if (msg.reasoning) {
+    msg.reasoningOpen = !msg.reasoningOpen
+    return
+  }
+  const index = messages.value.indexOf(msg)
+  let question = ''
+  for (let i = index - 1; i >= 0; i--) {
+    const prev = messages.value[i]
+    if (prev.role === 'user' && String(prev.content || '').trim()) {
+      question = String(prev.content).trim()
+      break
+    }
+  }
+  msg.reasoningLoading = true
+  try {
+    const res = await getReasoningSummary(question, msg.content)
+    msg.reasoning = res?.summary || ''
+    msg.reasoningOpen = true
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.detail || '思路整理失败，稍后再试')
+  } finally {
+    msg.reasoningLoading = false
+  }
+}
 
 // ===== 左右侧栏：每日推荐 + 小基关心（2026-08-25 新增，两种模式都显示） =====
 const daily = ref({
@@ -1415,7 +1490,7 @@ async function loadMoreMessages() {
   loadingMore.value = true
   try {
     const res = await getXiaojiMessages(authStore.user.id, '', MESSAGE_PAGE_SIZE, messages.value.length)
-    const older = res.messages || []
+    const older = (res.messages || []).map(hydrateMessage)
     hasMoreMessages.value = res.has_more ?? false
     console.log('[小基分页] 加载更早:', '请求 offset=', messages.value.length, '| 返回', older.length, '条 | total=', res.total, '| has_more=', hasMoreMessages.value)
     if (older.length) {
@@ -1831,12 +1906,28 @@ function onAvatarHover(val) {
   }
 }
 
+// 结构化过题卡历史回填：payload 里有 steps 就把卡片字段挂回消息
+function hydrateMessage(m) {
+  if (m?.role === 'assistant' && m.payload) {
+    let p = m.payload
+    if (typeof p === 'string') {
+      try { p = JSON.parse(p) } catch { p = null }
+    }
+    if (p && Array.isArray(p.steps) && p.steps.length) {
+      m.steps = p.steps
+      m.answer = p.answer || ''
+      m.knowledge_points = Array.isArray(p.knowledge_points) ? p.knowledge_points : []
+    }
+  }
+  return m
+}
+
 // ===== 加载消息（首屏只取最近 30 条） =====
 async function loadMessages() {
   loading.value = true
   try {
     const res = await getXiaojiMessages(authStore.user.id, '', MESSAGE_PAGE_SIZE, 0)
-    messages.value = res.messages || []
+    messages.value = (res.messages || []).map(hydrateMessage)
     hasMoreMessages.value = res.has_more ?? false
     console.log('[小基分页] 首页加载:', messages.value.length, '条 | total=', res.total, '| has_more=', hasMoreMessages.value)
   } catch (error) {
@@ -2081,7 +2172,14 @@ async function openEvaluateCard() {
     )
     const out = await res.json()
     if (!res.ok) throw new Error(out?.detail || 'failed')
-    card.data = out?.data || out
+    // 后端返回 { analysis: { summary, personality, diagnosis } }；
+    // summary 在顶层，rating / core_issue / cause / advice_actions 在 diagnosis 下。
+    // 卡面按扁平字段渲染，所以把 diagnosis 摊平进来 —— 不能只取 out.data（不存在）。
+    const analysis = out?.analysis
+    if (!analysis || typeof analysis !== 'object') {
+      throw new Error('deep-analysis 没有返回可用结论')
+    }
+    card.data = { ...analysis, ...(analysis.diagnosis || {}) }
   } catch {
     card.error = true
   } finally {
@@ -2463,7 +2561,14 @@ async function submitGenForm() {
 }
 
 // ===== 发送题目 =====
+async function walkThroughQuestion(q) {
+  if (sending.value) return
+  showPreviewDialog.value = false
+  sendSingleQuestion(q)
+}
+
 async function sendSingleQuestion(q) {
+  if (sending.value) return
   showQuestionDialog.value = false
   expandedSetId.value = null
 
@@ -2484,7 +2589,7 @@ async function sendSingleQuestion(q) {
   setStage('正在批改这道题…')
 
   try {
-    const res = await evaluateQuestion(authStore.user.id, q)
+    const res = await evaluateQuestionSteps(authStore.user.id, q)
     const reply = res.reply || '好的，我来看看这道题~'
 
     setSpeaking()
@@ -2492,6 +2597,9 @@ async function sendSingleQuestion(q) {
     const assistantMsg = {
       role: 'assistant',
       content: reply,
+      steps: Array.isArray(res.steps) ? res.steps : [],
+      answer: res.answer || '',
+      knowledge_points: Array.isArray(res.knowledge_points) ? res.knowledge_points : [],
       is_evaluation: true,
       created_at: new Date().toISOString()
     }
@@ -3022,18 +3130,6 @@ onUnmounted(() => {
 }
 .side-greeting-name { color: color-mix(in srgb, #c4b5fd 60%, var(--text-primary)); }
 .side-greeting-sub { font-size: 11px; color: var(--text-muted); margin-top: 1px; }
-.side-campus-btn {
-  margin-top: 6px; padding: 4px 8px; border-radius: 7px;
-  border: 1px solid color-mix(in srgb, var(--brand) 24%, transparent);
-  background: color-mix(in srgb, var(--brand) 7%, transparent);
-  color: var(--text-secondary); font-family: inherit; font-size: 10.5px;
-  cursor: pointer; transition: all .18s ease;
-}
-.side-campus-btn:hover {
-  color: var(--text-primary);
-  border-color: color-mix(in srgb, var(--brand) 48%, transparent);
-  background: color-mix(in srgb, var(--brand) 14%, transparent);
-}
 
 /* 分区卡片 */
 .side-card {
@@ -3993,6 +4089,82 @@ onUnmounted(() => {
   line-height: 1.8;
   white-space: pre-wrap;
 }
+/* 结构化过题四步（2026-12-03） */
+.eval-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 10px;
+}
+.eval-step {
+  border: 1px solid var(--line, rgba(128,128,128,.18));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-2, rgba(128,128,128,.08)) 70%, transparent);
+  overflow: hidden;
+}
+.eval-step summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.eval-step summary::-webkit-details-marker { display: none; }
+.eval-step summary::after {
+  content: '+';
+  margin-left: auto;
+  color: var(--text-muted, #888);
+  font-weight: 600;
+}
+.eval-step[open] summary::after { content: '−'; }
+.eval-step-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary, #eee);
+  white-space: nowrap;
+}
+.eval-step-summary {
+  font-size: 11.5px;
+  color: var(--text-secondary, #aaa);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.eval-step-body {
+  padding: 0 12px 11px;
+  font-size: 13.5px;
+  line-height: 1.8;
+  color: var(--text-secondary, #bbb);
+  white-space: pre-wrap;
+}
+.eval-answer {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(34,197,94,.08);
+  font-size: 13.5px;
+  color: var(--text-primary, #eee);
+}
+.eval-answer-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #22c55e;
+}
+.eval-kps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.eval-kp {
+  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(59,130,246,.1);
+  color: color-mix(in srgb, #3b82f6 70%, var(--text-primary, #eee));
+}
 
 .typing-dots-inline {
   display: inline-flex;
@@ -4708,6 +4880,29 @@ onUnmounted(() => {
 .bank-match-tip { font-size: 11px; color: var(--text-muted); padding: 4px 2px; }
 
 .msg-text-seg { white-space: pre-wrap; }
+.reasoning-wrap { margin-top: 6px; }
+.reasoning-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11.5px; font-family: inherit; cursor: pointer;
+  color: var(--brand-bright); background: transparent; border: 0; padding: 2px 0;
+}
+.reasoning-btn:disabled { opacity: .6; cursor: default; }
+.reasoning-box {
+  border-radius: 9px; background: rgba(128, 128, 128, .07);
+  padding: 6px 9px;
+}
+.reasoning-head {
+  display: flex; align-items: center; gap: 6px; cursor: pointer;
+  font-size: 11.5px; color: var(--brand-bright); user-select: none;
+}
+.reasoning-head .fa-chevron-up,
+.reasoning-head .fa-chevron-down {
+  margin-left: auto; font-size: 9px; opacity: .7;
+}
+.reasoning-text {
+  margin-top: 5px; font-size: 12.5px; line-height: 1.65;
+  color: var(--text-secondary); white-space: pre-wrap; word-break: break-word;
+}
 .code-card {
   margin: 8px 0;
   border: 1px solid rgba(255,255,255,.10);

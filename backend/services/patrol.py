@@ -360,6 +360,39 @@ RULES = [
 
 _SAFETY_RULES = {"exam_countdown"}
 
+# 巡检规则 → 通知设置大类（2026-12-03）。
+# 不新增「巡检开关」：设置页已有的大类就是用户心智里的开关，
+# 再叠一个总开关只会出现「学习关了但小基还提醒复习」这种对不上的状态。
+_RULE_CATEGORY = {
+    "review_gap": "learning_enabled",
+    "inactive": "learning_enabled",
+    "mastery_stuck": "learning_enabled",
+    "plan_behind": "plan_reminder_enabled",
+    "exam_countdown": "plan_reminder_enabled",
+    "upload_pending": "todo_enabled",
+    "streak_risk": "career_enabled",
+    "verification_warning": "system_enabled",
+}
+
+
+def disabled_rules(notification_settings: Optional[dict]) -> set:
+    """按通知设置里关闭的大类，返回不应投递的巡检规则 key。
+
+    设置行缺失 / 字段缺失 / 值为 None 都按「开启」处理；
+    只有明确 False 才拦截 —— 老用户没配过通知也不该收不到提醒。
+    """
+    ns = notification_settings or {}
+    return {
+        rule for rule, setting_key in _RULE_CATEGORY.items()
+        if ns.get(setting_key) is False
+    }
+
+
+async def _notification_settings(client: httpx.AsyncClient, user_id: str) -> dict:
+    rows = await _get(client, "notification_settings", {
+        "user_id": f"eq.{user_id}", "limit": "1"})
+    return rows[0] if rows else {}
+
 
 # ============================================================
 # 状态 / 投递
@@ -483,6 +516,7 @@ async def run_for_user(user_id: str) -> Optional[dict]:
     async with httpx.AsyncClient(timeout=20.0) as client:
         rules = await _get_rules(client)
         state = await _get_state(client, user_id)
+        disabled = disabled_rules(await _notification_settings(client, user_id))
 
         # 当天已投递条数（安全类不占额度）
         day_start = _bj_day_start().astimezone(timezone.utc).isoformat()
@@ -500,7 +534,7 @@ async def run_for_user(user_id: str) -> Optional[dict]:
             except Exception as e:
                 logger.info(f"[patrol] 规则 {rule_fn.__name__} 异常: {e}")
                 continue
-            if not sig:
+            if not sig or sig["rule_key"] in disabled:
                 continue
             rule = rules.get(sig["rule_key"]) or {}
             st = state.get(sig["rule_key"]) or {}
@@ -594,9 +628,13 @@ async def inbox(user_id: str) -> list:
             "user_id": f"eq.{user_id}",
             "status": "in.(pending,snoozed)",
             "select": "*", "order": "score.desc,created_at.desc", "limit": "20"})
+        disabled = disabled_rules(await _notification_settings(client, user_id))
     now = datetime.now(timezone.utc)
     out = []
     for r in rows:
+        # 已投递但随后关掉对应大类的事件：不再展示（状态保留，重开后会回来）
+        if r.get("rule_key") in disabled:
+            continue
         if r.get("status") == "snoozed":
             ev = r.get("evidence") or {}
             if isinstance(ev, str):

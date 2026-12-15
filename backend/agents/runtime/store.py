@@ -169,6 +169,45 @@ async def reorder_runs(user_id: str, ids: list[str]) -> Optional[int]:
     return None
 
 
+async def list_stale_runs(cutoff: str, workflow_keys, limit: int = 50) -> list:
+    """找心跳超时（或从未心跳且启动超时）的 running run。
+
+    孤儿恢复用（2026-12-02）。只查指定 workflow，避免误伤上传任务
+    （上传任务有自己的 job / 单元恢复链路）。
+    """
+    keys = ",".join(str(k) for k in (workflow_keys or ()) if k)
+    if not keys:
+        return []
+    base = {
+        "status": "eq.running",
+        "deleted_at": "is.null",
+        "workflow_key": f"in.({keys})",
+        "select": ("id,user_id,workflow_key,status,stage,"
+                   "heartbeat_at,started_at,created_at"),
+        "order": "heartbeat_at.asc",
+        "limit": str(max(1, min(100, int(limit)))),
+    }
+    rows: dict[str, dict] = {}
+    variants = (
+        {"heartbeat_at": f"lt.{cutoff}"},
+        {"heartbeat_at": "is.null", "started_at": f"lt.{cutoff}"},
+    )
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for extra in variants:
+                res = await client.get(_base("agent_runs"), headers=_headers(),
+                                       params={**base, **extra})
+                if res.status_code == 200 and isinstance(res.json(), list):
+                    for row in res.json():
+                        rid = str(row.get("id") or "")
+                        if rid:
+                            rows[rid] = row
+    except Exception as e:
+        logger.info(f"[runtime] 读孤儿 run 失败: {e}")
+        return []
+    return list(rows.values())[:limit]
+
+
 async def get_queue_head(user_id: str, limit: int = 20) -> list:
     """该用户当前 running/queued 的任务，按 queue_pos 排序。串行守卫用。"""
     try:
@@ -305,6 +344,52 @@ async def list_runs(user_id: str, limit: int = 30,
         return []
 
 
+async def list_run_family(root_id: str, user_id: str, limit: int = 50) -> list:
+    """找 root 及所有通过 retry_of 连下来的重试/续跑/分叉（BFS）。
+
+    最多向下追 4 层、总量 50；任何一层失败就返回已拿到的部分。
+    """
+    if not root_id or not user_id:
+        return []
+    limit = max(1, min(100, int(limit)))
+    root = await get_run(root_id, user_id)
+    rows: dict[str, dict] = {}
+    if root and root.get("id"):
+        rows[str(root["id"])] = root
+    frontier = [str(root["id"])] if root and root.get("id") else []
+    fields = ("id,title,workflow_key,status,created_at,finished_at,"
+              "latency_ms,llm_calls,tokens,cost,confidence,"
+              "verification,output,retry_of")
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for _ in range(4):
+                if not frontier or len(rows) >= limit:
+                    break
+                params = {
+                    "user_id": f"eq.{user_id}",
+                    "retry_of": f"in.({','.join(frontier[:50])})",
+                    "deleted_at": "is.null",
+                    "select": fields,
+                    "order": "created_at.asc",
+                    "limit": str(limit),
+                }
+                res = await client.get(_base("agent_runs"), headers=_headers(),
+                                       params=params)
+                if res.status_code != 200 or not isinstance(res.json(), list):
+                    break
+                next_frontier: list[str] = []
+                for row in res.json():
+                    rid = str(row.get("id") or "")
+                    if rid and rid not in rows:
+                        rows[rid] = row
+                        next_frontier.append(rid)
+                frontier = next_frontier
+    except Exception as e:
+        logger.info(f"[runtime] 读同源 run 失败: {e}")
+    return sorted(rows.values(),
+                  key=lambda r: (r.get("created_at") or "", r.get("id") or ""))
+
+
 async def get_steps(run_id: str) -> list:
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -329,24 +414,157 @@ async def get_messages(run_id: str) -> list:
         return []
 
 
+async def get_events(run_id: str, limit: int = 200, after_id: int = 0,
+                     ascending: bool = False, before_id: int = 0) -> list:
+    """读运行事件（按时间正序返回）。
+
+    - 默认（bundle）：取最近 `limit` 条；
+    - `ascending=True`（历史/增量流）：从最早开始，`after_id` 之后继续；
+    - `after_id>0`：只取 id 之后的事件（新→旧分页的下一页）；
+    - `before_id>0`：只取 id 之前的事件（加载更早，仍按升序返回）。
+    表未建/查询失败时返回空，不阻断 bundle。
+    """
+    params = {
+        "run_id": f"eq.{run_id}",
+        "select": "id,type,node_key,agent_key,payload,created_at",
+        "limit": str(max(1, min(500, int(limit)))),
+    }
+    incremental = int(after_id or 0) > 0
+    older = int(before_id or 0) > 0
+    if older:
+        params["id"] = f"lt.{int(before_id)}"
+        params["order"] = "id.desc"
+    elif ascending or incremental:
+        if incremental:
+            params["id"] = f"gt.{int(after_id)}"
+        params["order"] = "id.asc"
+    else:
+        params["order"] = "id.desc"
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            res = await client.get(_base("agent_run_events"), headers=_headers(),
+                                   params=params)
+        if res.status_code == 200 and isinstance(res.json(), list):
+            rows = res.json()
+            if older:
+                return list(reversed(rows))
+            return rows if (ascending or incremental) else list(reversed(rows))
+    except Exception as e:
+        logger.info(f"[runtime] 读 events 失败: {e}")
+    return []
+
+
+async def set_run_verification(run_id: str, verification: dict) -> bool:
+    """单独写 `agent_runs.verification`。
+
+    单独 PATCH 而不是并进 `update_run`：旧库如果还没补这一列，
+    只影响验收结论，不会连带把 run 状态写失败。
+    """
+    if not run_id or not isinstance(verification, dict) or not verification:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            res = await client.patch(
+                f"{_base('agent_runs')}?id=eq.{run_id}",
+                headers=_headers("return=minimal"),
+                json={"verification": verification})
+        if res.status_code >= 300:
+            logger.info(f"[runtime] 写验收结论失败 {res.status_code}: "
+                        f"{res.text[:120]}")
+            return False
+        return True
+    except Exception as e:
+        logger.info(f"[runtime] 写验收结论异常: {e}")
+        return False
+
+
 async def get_bundle(run_id: str, user_id: Optional[str] = None) -> Optional[dict]:
     run = await get_run(run_id, user_id)
     if not run:
         return None
-    steps, messages = await asyncio.gather(get_steps(run_id), get_messages(run_id))
-    return {"run": run, "steps": steps, "messages": messages}
+    steps, messages, run_events = await asyncio.gather(
+        get_steps(run_id), get_messages(run_id), get_events(run_id))
+    return {
+        "run": run,
+        "steps": steps,
+        "messages": messages,
+        "events": run_events,
+        # bundle 只带最近 200 条；满 200 时提示前端还能往前翻。
+        "events_has_more": len(run_events) >= 200,
+    }
+
+
+async def get_usage_metrics(user_id: str, days: int = 30) -> dict:
+    """从 model/call 事件汇总缓存命中率/推理 token/模型调用数。
+
+    事件表未建或嵌入过滤不可用时返回空汇总，不影响主指标。
+    """
+    from .metrics import summarize_model_calls
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            res = await client.get(_base("agent_run_events"), headers=_headers(), params={
+                "select": "payload,agent_runs!inner(user_id)",
+                "type": "eq.model/call",
+                "created_at": f"gte.{since}",
+                "agent_runs.user_id": f"eq.{user_id}",
+                "order": "id.desc",
+                "limit": "5000",
+            })
+        if res.status_code == 200 and isinstance(res.json(), list):
+            return summarize_model_calls(res.json())
+        if res.status_code in (400, 404):
+            logger.info("[runtime] model/call 指标不可用（HTTP %s）",
+                        res.status_code)
+    except Exception as e:
+        logger.info(f"[runtime] 读 model/call 指标失败: {e}")
+    return summarize_model_calls([])
+
+
+async def get_step_metrics(user_id: str, days: int = 30) -> dict:
+    """从 agent_run_steps 汇总节点降级率/失败/跳过。
+
+    表未建或嵌入过滤不可用时返回空汇总，不影响主指标。
+    """
+    from .metrics import summarize_steps
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            res = await client.get(_base("agent_run_steps"), headers=_headers(), params={
+                "select": "status,degraded,agent_runs!inner(user_id)",
+                "created_at": f"gte.{since}",
+                "agent_runs.user_id": f"eq.{user_id}",
+                "limit": "5000",
+            })
+        if res.status_code == 200 and isinstance(res.json(), list):
+            return summarize_steps(res.json())
+        if res.status_code in (400, 404):
+            logger.info("[runtime] step 指标不可用（HTTP %s）", res.status_code)
+    except Exception as e:
+        logger.info(f"[runtime] 读 step 指标失败: {e}")
+    return summarize_steps([])
 
 
 async def get_metrics(user_id: str, days: int = 30) -> dict:
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     runs = []
+    select_ver = ("id,status,workflow_key,confidence,llm_calls,tokens,cost,"
+                  "latency_ms,verification")
+    select_plain = ("id,status,workflow_key,confidence,llm_calls,tokens,"
+                    "cost,latency_ms")
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            res = await client.get(_base("agent_runs"), headers=_headers(), params={
+            params = {
                 "user_id": f"eq.{user_id}", "created_at": f"gte.{since}",
-                "select": "status,workflow_key,confidence,llm_calls,tokens,cost,latency_ms",
-                "limit": "2000",
-            })
+                "select": select_ver, "limit": "2000",
+            }
+            res = await client.get(_base("agent_runs"), headers=_headers(),
+                                   params=params)
+            # 旧库若还没补 verification 列，退回不查该列，别让整个指标接口 500。
+            if res.status_code == 400:
+                params["select"] = select_plain
+                res = await client.get(_base("agent_runs"), headers=_headers(),
+                                       params=params)
         if res.status_code == 200 and isinstance(res.json(), list):
             runs = res.json()
     except Exception as e:
@@ -380,6 +598,12 @@ async def get_metrics(user_id: str, days: int = 30) -> dict:
         elif r.get("status") == "failed":
             d["failed"] += 1
 
+    from .metrics import summarize_verification
+    verification = summarize_verification(runs)
+    usage, steps = await asyncio.gather(
+        get_usage_metrics(user_id, days),
+        get_step_metrics(user_id, days),
+    )
     return {
         "days": days,
         "total": total,
@@ -396,4 +620,7 @@ async def get_metrics(user_id: str, days: int = 30) -> dict:
         "tokens": sum(int(r.get("tokens") or 0) for r in runs),
         "cost": round(sum(float(r.get("cost") or 0) for r in runs), 4),
         "by_workflow": by_workflow,
+        **verification,
+        **usage,
+        **steps,
     }

@@ -66,8 +66,10 @@
   },
   "scripts": {
     "dev": "vite",
+    "prebuild": "node scripts/sync-icons.mjs",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "sync:icons": "node scripts/sync-icons.mjs"
   },
   "keywords": [],
   "author": "",

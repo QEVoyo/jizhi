@@ -75,6 +75,7 @@
         <div v-for="c in post.comments" :key="c.id" class="comment-item">
           <span class="comment-nickname">{{ c.profiles?.nickname || '用户' }}：</span>
           <span class="comment-content">{{ c.content }}</span>
+          <span v-if="c.status === 'pending'" class="comment-pending">待审核</span>
         </div>
       </div>
       <div v-else class="comment-empty">暂无评论</div>
@@ -86,7 +87,7 @@
           size="small"
           @keyup.enter="submitComment"
         />
-        <el-button type="primary" size="small" @click="submitComment">发送</el-button>
+        <el-button type="primary" size="small" :loading="commentSubmitting" @click="submitComment">发送</el-button>
       </div>
     </div>
 
@@ -103,26 +104,56 @@
 import { ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { ElMessage } from 'element-plus'
+import { createComment } from '@/api/community'
 
 const authStore = useAuthStore()
 const props = defineProps({
   post: { type: Object, required: true }
 })
-const emit = defineEmits(['like', 'collect', 'comment', 'user-click', 'report', 'delete'])
+const emit = defineEmits(['like', 'collect', 'comment', 'comment-posted', 'user-click', 'report', 'delete'])
 
 // ===== 评论展开/收起 =====
 const showComments = ref(false)
 const commentText = ref('')
+const commentSubmitting = ref(false)
 
 function toggleComments() {
   showComments.value = !showComments.value
 }
 
 async function submitComment() {
-  if (!commentText.value.trim()) return
-  // TODO: 这里稍后接入后端评论接口
-  ElMessage.success('评论功能即将上线')
-  commentText.value = ''
+  const uid = authStore.user?.id
+  const text = commentText.value.trim()
+  if (!uid) {
+    ElMessage.warning('登录后才能评论')
+    return
+  }
+  if (!text || commentSubmitting.value) return
+  commentSubmitting.value = true
+  try {
+    const res = await createComment(props.post.id, uid, text)
+    const pending = res?.status === 'pending'
+    emit('comment-posted', {
+      postId: props.post.id,
+      comment: {
+        id: 'local-' + Date.now(),
+        user_id: uid,
+        content: text,
+        status: pending ? 'pending' : 'published',
+        created_at: new Date().toISOString(),
+        profiles: {
+          nickname: authStore.user?.nickname || authStore.user?.user_account || '我',
+          avatar_url: authStore.user?.avatar_url || '',
+        },
+      },
+    })
+    commentText.value = ''
+    ElMessage.success(pending ? '已提交，审核通过后会公开显示' : '评论成功')
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.detail || '评论失败')
+  } finally {
+    commentSubmitting.value = false
+  }
 }
 
 // ===== 图片预览 =====
@@ -330,6 +361,14 @@ function formatTime(timeStr) {
 .comment-nickname {
   font-weight: 500;
   color: var(--text-primary);
+}
+.comment-pending {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  color: #e6a23c;
+  background: rgba(230, 162, 60, 0.12);
 }
 .comment-empty {
   font-size: 13px;

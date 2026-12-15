@@ -141,6 +141,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
 import { useNavStore } from '@/stores/nav'
 import { getUserStats } from '@/api/career'
+import { iconPath } from '@/utils/icons'
 import { useNotifications } from '@/composables/useNotifications'
 import ToolPanel from '@/components/ToolPanel.vue'
 
@@ -252,12 +253,14 @@ const NAV_ITEMS = [
   { to: '/home', icon: 'xiaoji.png', label: '小基', key: 'home' },
   { to: '/profile', icon: 'profile.png', label: '个人中心', key: 'profile' },
   { to: '/settings', icon: 'settings.png', label: '设置', key: 'settings' },
+  { to: '/classroom', icon: 'classroom.png', label: '随堂记录', key: 'classroom' },
   { to: '/resource-lib', icon: 'resource-lib.png', label: '资源库', key: 'resource-lib' },
   { to: '/evaluation-center', icon: 'evaluation.png', label: '评估中心', key: 'evaluation-center' },
   { to: '/career', icon: 'career.png', label: '学程', key: 'career' },
   { to: '/profile-card', icon: 'profile-card.png', label: '个人画像', key: 'profile-card' },
   { to: '/subject-plan', icon: 'subject-plan.png', label: '学科计划', key: 'subject-plan' },
   { to: '/video-square', icon: 'video-library.png', label: '视频库', key: 'video-square' },
+  { to: '/comic-square', icon: 'comic.png', label: '漫画库', key: 'comic-square' },
   { to: '/community', icon: 'community.png', label: '社区', key: 'community' },
   { to: '/qa', icon: 'qa.png', label: 'Q&A', key: 'qa' },
   { to: '/message', icon: 'messages.png', label: '消息中心', key: 'messages' },
@@ -500,8 +503,6 @@ onUnmounted(() => {
   if (clockTimer) clearInterval(clockTimer)
 })
 
-const iconBase = '/assets/icons/sidebar/'
-function iconPath(name) { return iconBase + name }
 </script>
 
 <style scoped>

@@ -1,5 +1,6 @@
 """维度宇宙 — 基于旧版六维画像增量扩展"""
-from fastapi import APIRouter, Query, Depends
+from fastapi import APIRouter, Query, Depends, Body, HTTPException
+from fastapi.responses import StreamingResponse
 from config import settings
 import httpx
 import asyncio
@@ -8,6 +9,7 @@ import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone, date as date_cls
 from utils.auth_middleware import get_current_user, verify_user_match
+from agents.llm_client import call_llm_stream
 from services.supabase import get_supabase_headers
 from logging_config import logger
 
@@ -532,6 +534,106 @@ async def _build_overview(user_id: str) -> dict:
         "rhythm": rhythm,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+def _build_profile_insight_prompt(
+    avg: int,
+    top3: list,
+    weak3: list,
+    mistake_total: int,
+    conquered_rate: int,
+    set_count: int,
+    active_days: int,
+    current_streak: int,
+) -> str:
+    """维度宇宙 · AI 洞见的流式生成提示词（纯函数，便于回归测试）。"""
+    top_text = "、".join(top3) or "暂无"
+    weak_text = "、".join(weak3) or "暂无"
+    return f"""用户真实数据：
+平均掌握度 {avg}%；擅长 {top_text}；需加强 {weak_text}；
+错题 {mistake_total} 道，攻克率 {conquered_rate}%；已生成题集 {set_count} 个；
+近 90 天活跃 {active_days} 天，当前连续 {current_streak} 天。
+
+请写一段 80-140 字的洞察：
+1. 只指出一个非显而易见的模式或矛盾（例如「生成远多于练习」「攻克率低但错题集中在少数知识点」）；
+2. 最后给一句下周就能执行的具体建议，必须锚定上面真实存在的知识点或数字；
+3. 不要复述所有数字，不要 JSON、标题、分点、引号或额外解释，只输出正文。
+"""
+
+
+@router.post("/profile-insight-stream")
+async def profile_insight_stream(
+    data: dict = Body(...),
+    current_user: str = Depends(get_current_user),
+):
+    """维度宇宙 · AI 洞见的实时流式生成。
+
+    每次打开 AI 洞见都会重新生成，前端边收边显示；失败时返回一句兜底文本，
+    不影响上次的静态 ai_summary。
+    """
+    user_id = (data.get("user_id") or "").strip()
+    if not user_id:
+        raise HTTPException(status_code=400, detail="缺少 user_id")
+    verify_user_match(user_id, current_user)
+
+    try:
+        ov = await _build_overview(user_id)
+    except Exception as e:
+        logger.info(f"[evaluation] 画像洞察取数失败: {e}")
+        ov = {}
+
+    mastery = ov.get("mastery") or {}
+    topics = mastery.get("topic_list") or []
+    top3 = [str(t.get("topic") or "") for t in topics[:3] if t.get("topic")]
+    weak_candidates = [
+        t for t in topics if (t.get("score") or 0) < 60 and t.get("topic")
+    ]
+    weak3 = [str(t.get("topic")) for t in weak_candidates[-3:]]
+    mistakes = mastery.get("mistakes") or {}
+    rhythm = ov.get("rhythm") or {}
+
+    set_count = 0
+    try:
+        headers = get_supabase_headers()
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            res = await client.get(
+                f"{settings.SUPABASE_URL}/rest/v1/question_sets",
+                params={"user_id": f"eq.{user_id}", "select": "id"},
+                headers=headers,
+            )
+        if res.status_code == 200 and isinstance(res.json(), list):
+            set_count = len(res.json())
+    except Exception as e:
+        logger.info(f"[evaluation] 画像洞察题集数读取失败: {e}")
+
+    prompt = _build_profile_insight_prompt(
+        avg=int(mastery.get("avg_mastery") or 0),
+        top3=top3,
+        weak3=weak3,
+        mistake_total=int(mistakes.get("total") or 0),
+        conquered_rate=int(mistakes.get("conquered_rate") or 0),
+        set_count=set_count,
+        active_days=int(rhythm.get("active_days") or 0),
+        current_streak=int(rhythm.get("current_streak") or 0),
+    )
+    messages = [
+        {
+            "role": "system",
+            "content": "你是学习诊断专家。只输出一段中文洞察正文，不要 JSON、标题、分点或任何解释。",
+        },
+        {"role": "user", "content": prompt},
+    ]
+
+    def generate():
+        try:
+            yield from call_llm_stream(
+                messages, temperature=0.4, purpose="profile_insight"
+            )
+        except Exception as e:
+            logger.info(f"[evaluation] 画像洞察流式失败: {e}")
+            yield "AI 暂时没能生成洞察，请稍后再试。"
+
+    return StreamingResponse(generate(), media_type="text/plain")
 
 
 @router.get("/overview")

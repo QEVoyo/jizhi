@@ -1,9 +1,10 @@
+import asyncio
 import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from routers import auth, chat, tools, questions, career
+from routers import auth, chat, tools, questions, career, library
 import sys
 from routers import community
 from routers import qa
@@ -15,6 +16,8 @@ from routers import learning_plan
 from routers import video
 from routers import video_social
 from routers import xiaoji
+from routers import materials
+from routers import projects
 from routers import subject_plan
 from routers import exam_papers
 from routers import admin
@@ -29,8 +32,13 @@ from routers import daily_learn
 from routers import agents
 from routers import upload_questions
 from routers import patrol
+from routers import comic
+from routers import classroom
+from routers import share
 from agents.tuning import start_background_tuning
 from services.video_gen import start_video_worker
+from services.comic_gen import start_comic_worker, startup_check as comic_startup_check
+from services.comic_series import start_series_worker, startup_check as comic_series_startup_check
 from services.daily_scheduler import start_daily_scheduler
 from services.patrol_scheduler import start_patrol_scheduler
 from services.decision_review import start_decision_review_scheduler
@@ -48,6 +56,13 @@ async def lifespan(app):
     tuning_task = start_background_tuning()
     # 视频库生成 worker：知识点级模板视频后台排产（2026-09-04）
     video_task = start_video_worker()
+    # 漫画库生成 worker：知识点级竖屏漫画后台排产（2026-11-23）
+    comic_task = start_comic_worker()
+    # 考纲漫画书 worker：书/章/节，按需排产（2026-11-24）
+    comic_series_task = start_series_worker()
+    # 表/桶没建好时日志里给出 SQL 文件路径（一次性自检，不阻塞启动）
+    asyncio.create_task(comic_startup_check())
+    asyncio.create_task(comic_series_startup_check())
     # 每日推荐 / 每日总结：每 10 分钟醒来一次，把到点且今天还没生成的用户挑出来
     #（2026-10-08）。发不发由用户自己的开关 + 时间决定，见 services/daily_scheduler.py
     daily_task = start_daily_scheduler()
@@ -55,12 +70,19 @@ async def lifespan(app):
     patrol_task = start_patrol_scheduler()
     # 调参决策 7 天复盘（2026-11-12）：到点对比指标，变差自动回滚
     review_task = start_decision_review_scheduler()
+    # 孤儿 run 扫描（2026-12-02）：进程重启/崩溃后，把心跳超时的 running 任务
+    # 标成 failed 并写 recovery/marked，避免任务中心永久卡在「运行中」。
+    from agents.runtime.recovery import start_orphan_scan
+    orphan_task = asyncio.create_task(start_orphan_scan())
     yield
     tuning_task.cancel()
     video_task.cancel()
+    comic_task.cancel()
+    comic_series_task.cancel()
     daily_task.cancel()
     patrol_task.cancel()
     review_task.cancel()
+    orphan_task.cancel()
     # 先把队列里没写完的安全事件刷下去，再退出。
     # 不刷的话进程一停，最后几条（往往正是出事时那几条）就没了。
     await security_log.shutdown()
@@ -120,6 +142,7 @@ app.include_router(tools.router)
 app.include_router(questions.router)
 app.include_router(career.router)
 app.include_router(video.router)
+app.include_router(comic.router)
 app.include_router(video_social.router)
 app.include_router(community.router)
 app.include_router(profile_card.router)
@@ -146,6 +169,13 @@ app.include_router(agents.router, prefix="/agents")
 app.include_router(patrol.router, prefix="/patrol")
 # 上传文件生成题目（2026-10-30）：解析 → 画像 → 可出题点 → 用户确认
 app.include_router(upload_questions.router, prefix="/xiaoji")
+app.include_router(classroom.router)
+app.include_router(materials.router)
+app.include_router(projects.router)
+# 分享链接（2026-12-11）：公开页只凭 token 读，内容由后端脱敏
+app.include_router(share.router)
+# 学习资料（2026-12-09）：只做文本 → AI 标题/归类，不落库
+app.include_router(library.router)
 
 @app.get("/")
 def root():

@@ -14,6 +14,7 @@ from utils import gen_audit
 from utils.xunfei_client import XunfeiClient
 from utils.qwen_tts_client import get_tts_audio, get_available_voices, QWEN_DEFAULT_VOICE, _strip_emoji
 from utils.auth_middleware import get_current_user, verify_user_match
+from utils.reputation import consume_ai_quota
 from utils.reputation_gate import ai_quota_gate
 from services import xiaoji_persona
 from logging_config import logger
@@ -334,7 +335,8 @@ async def text_to_speech(data: TTSRequest, _user: str = Depends(get_current_user
     ⚠️ 2026-10-15 之前**不需要登录** —— 匿名可打的付费 TTS。
        已核过调用方：网页端（api/xiaoji.js）和小程序（api/xiaoji.js）
        都走各自的封装，都会带 token，且都在需要登录的页面里。
-       ASR 的 HTTP 版同理；WebSocket 版 /asr-ws 目前仍无凭证，是另一件事。
+       ASR 的 HTTP 版同理；WebSocket 版 /asr-ws 走 query token 验签，
+       2026-12-14 起每次连接扣一次 AI 配额。
     """
     logger.info(f"🔊 TTS 请求: {data.text[:50]}...")
 
@@ -381,9 +383,9 @@ async def speech_to_text(data: ASRRequest, _user: str = Depends(get_current_user
        已核过：全仓没有任何调用点（网页端走的是 WebSocket /asr-ws），
        所以补鉴权零风险。
 
-    ⚠️ WebSocket 版 /asr-ws 仍然是**无凭证**的，那是另一套机制
-       （浏览器 WS 不能自定义 Authorization 头，要改用 query 参数传 token，
-       前端也得跟着改）。见该端点的注释。
+    ⚠️ WebSocket 版 /asr-ws 是另一套机制：浏览器 WS 不能自定义
+       Authorization 头，token 走 query 验签；2026-12-14 起每次连接
+       扣一次 AI 配额。见该端点的注释。
     """
     logger.info(f"🎤 ASR 请求: 音频长度 {len(data.audio_base64)} 字符")
 
@@ -486,11 +488,30 @@ async def xiaoji_asr_websocket(websocket: WebSocket):
        考虑到 JWT 有效期 30 天、而日志在自家服务器上，风险可接受但请知悉。
     """
     # 先验签，不过就不 accept —— ASGI 下 accept 之前发 close 会变成 403
-    if not await _verify_ws_token(websocket.query_params.get("token") or ""):
+    uid = await _verify_ws_token(websocket.query_params.get("token") or "")
+    if not uid:
         await websocket.close(code=1008)   # 1008 = policy violation
         return
 
+    # 一次听写会话计一次 AI 配额；配额为不限时 consume 内部不查库。
+    # 判失败按放行处理（与信誉引擎的 fail-open 口径一致）：识别是课堂主链路，
+    # 不能因为配额表抖动把整节课挡掉。
+    try:
+        allowed, _remaining = await consume_ai_quota(uid, kind="asr")
+    except Exception as e:  # noqa: BLE001
+        logger.info(f"[xiaoji] ASR 配额检查失败，按放行处理: {e}")
+        allowed = True
+
     await websocket.accept()
+    if not allowed:
+        try:
+            await websocket.send_json({
+                "error": "今天的 AI 识别次数已用完，明天 0 点（北京时间）重置",
+            })
+        except Exception:
+            pass
+        await websocket.close(code=1008)
+        return
 
     client = XunfeiClient()
     business = {

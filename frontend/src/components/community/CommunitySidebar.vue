@@ -34,11 +34,11 @@ const friendRequestCount = ref(0)
 const unreadChatCount = ref(0)
 
 const navItems = computed(() => [
-  { key: 'feed', label: '动态广场', icon: 'fas fa-home', path: '/community' },
-  { key: 'friends', label: '好友', icon: 'fas fa-users', path: '/community/friends', badge: friendBadge.value || null },
-  { key: 'rank', label: '排行榜', icon: 'fas fa-trophy', path: '/community/rank' },
-  { key: 'collections', label: '收藏', icon: 'fas fa-star', path: '/community/collections' },
-  { key: 'my-posts', label: '我的发布', icon: 'fas fa-pen', path: '/community/my-posts' },
+  { key: 'feed', label: '动态广场', icon: 'fas fa-newspaper', path: '/community' },
+  { key: 'friends', label: '好友', icon: 'fas fa-user-group', path: '/community/friends', badge: friendBadge.value || null },
+  { key: 'rank', label: '排行榜', icon: 'fas fa-ranking-star', path: '/community/rank' },
+  { key: 'collections', label: '收藏', icon: 'fas fa-bookmark', path: '/community/collections' },
+  { key: 'my-posts', label: '我的发布', icon: 'fas fa-pen-to-square', path: '/community/my-posts' },
   { key: 'home', label: '返回主界面', icon: 'fas fa-arrow-left', path: '/home' }
 ])
 

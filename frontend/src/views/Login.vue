@@ -17,7 +17,12 @@
 
       <el-tabs v-model="activeTab" class="login-tabs">
         <!-- ===== 用户登录 ===== -->
-        <el-tab-pane label="用户登录" name="user">
+        <el-tab-pane name="user">
+          <template #label>
+            <span class="login-tab-label">
+              <i class="fas fa-user"></i> 用户登录
+            </span>
+          </template>
           <el-form @submit.prevent="handleUserLogin">
             <el-form-item>
               <el-input
@@ -51,6 +56,19 @@
             </el-button>
           </el-form>
           <div v-if="userError" class="error-msg">{{ userError }}</div>
+        </el-tab-pane>
+
+        <!-- ===== 扫码登录 ===== -->
+        <el-tab-pane name="qr">
+          <template #label>
+            <span class="login-tab-label">
+              <i class="fas fa-qrcode"></i> 扫码登录
+            </span>
+          </template>
+          <QrLoginPanel
+            v-if="activeTab === 'qr'"
+            @success="handleQrSuccess"
+          />
         </el-tab-pane>
 
         <!-- ===== 管理员登录 ===== -->
@@ -93,7 +111,12 @@
         </el-tab-pane>
 
         <!-- ===== 用户注册 ===== -->
-        <el-tab-pane label="用户注册" name="register">
+        <el-tab-pane name="register">
+          <template #label>
+            <span class="login-tab-label">
+              <i class="fas fa-user-plus"></i> 用户注册
+            </span>
+          </template>
           <el-form @submit.prevent="handleRegister">
             <el-form-item>
               <el-input
@@ -143,14 +166,22 @@
             </el-form-item>
             <el-form-item class="agree-form-item">
               <div class="agree-row" :class="{ warn: agreeWarn }">
-                <el-checkbox v-model="agreed" @change="agreeWarn = false" />
+                <el-checkbox v-model="agreeService" @change="agreeWarn = false" />
                 <span class="agree-text">我已阅读并同意</span>
                 <button type="button" class="agree-link" @click="openLegal('service')">《用户服务协议》</button>
-                <span class="agree-text">和</span>
-                <button type="button" class="agree-link" @click="openLegal('privacy')">《隐私政策》</button>
               </div>
-              <div class="agree-hint">勾选后才能获取验证码</div>
-              <div v-if="agreeWarn" class="agree-warn">请先阅读并勾选同意两份协议，再获取验证码</div>
+              <div class="agree-row" :class="{ warn: agreeWarn }">
+                <el-checkbox v-model="agreePrivacy" @change="agreeWarn = false" />
+                <span class="agree-text">我已阅读并同意</span>
+                <button type="button" class="agree-link" @click="openLegal('privacy')">《隐私政策》</button>
+                <span class="agree-text">（含课堂录音、拍照、AI 处理与离线缓存说明）</span>
+              </div>
+              <div class="agree-row" :class="{ warn: agreeWarn }">
+                <el-checkbox v-model="agreeAdult" @change="agreeWarn = false" />
+                <span class="agree-text">我已年满 18 周岁，或已取得监护人同意（未满 14 周岁由监护人代为注册）</span>
+              </div>
+              <div class="agree-hint">课堂录音、拍照等敏感信息会在首次使用时单独征求同意</div>
+              <div v-if="agreeWarn" class="agree-warn">请先分别勾选同意两份协议，并确认年龄与监护人同意，再获取验证码</div>
             </el-form-item>
             <el-button
               type="primary"
@@ -180,7 +211,9 @@ import { useSessionStore } from '@/stores/session'
 import { ElMessage } from 'element-plus'
 import BubbleBackground from '@/components/BubbleBackground.vue'
 import LegalDialog from '@/components/LegalDialog.vue'
+import QrLoginPanel from '@/components/QrLoginPanel.vue'
 import { recordAction } from '@/api/career'
+import { LEGAL_VERSION } from '@/utils/legalDocs'
 import { isDesktop } from '@/desktop'
 
 const router = useRouter()
@@ -198,9 +231,14 @@ const registerError = ref('')
 const registerMsg = ref('')
 const userRememberMe = ref(false)
 
-// 注册协议：必须由用户主动勾选（默认不勾选，合规红线，勿改为 true）
-const agreed = ref(false)
+// 注册协议：服务协议 / 隐私政策 / 年龄与监护人确认必须分别主动勾选
+// （默认不勾选，合规红线，勿改为 true）
+const agreeService = ref(false)
+const agreePrivacy = ref(false)
+const agreeAdult = ref(false)
 const agreeWarn = ref(false)
+
+const allAgreed = () => agreeService.value && agreePrivacy.value && agreeAdult.value
 const legalVisible = ref(false)
 const legalType = ref('service')
 
@@ -210,7 +248,11 @@ function openLegal(type) {
 }
 
 function onLegalAgree() {
-  agreed.value = true
+  if (legalType.value === 'privacy') {
+    agreePrivacy.value = true
+  } else {
+    agreeService.value = true
+  }
   agreeWarn.value = false
 }
 
@@ -252,9 +294,9 @@ async function handleSendCode() {
   if (!email) { ElMessage.warning('请先填写邮箱'); return }
   if (!email.includes('@')) { ElMessage.warning('邮箱格式不正确'); return }
   // 协议是获取验证码的前置条件：没勾选就一个请求都不发
-  if (!agreed.value) {
+  if (!allAgreed()) {
     agreeWarn.value = true
-    ElMessage.warning('请先阅读并勾选同意《用户服务协议》和《隐私政策》')
+    ElMessage.warning('请先分别勾选同意两份协议，并确认年龄与监护人同意')
     // 勾选框挪到了确认密码下面，点验证码时把它滚到视线里
     document.querySelector('.agree-form-item')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     return
@@ -305,6 +347,19 @@ async function handleUserLogin() {
   }
 }
 
+// ===== 扫码登录 =====
+async function handleQrSuccess(payload) {
+  const result = await authStore.loginWithQr(payload)
+  if (result && result.success) {
+    sessionStore.createSession('新对话')
+    try { await recordAction(result.user?.id || authStore.user?.id, 'login') } catch (e) {}
+    ElMessage.success('扫码登录成功！')
+    router.push(postLoginTarget())
+  } else {
+    ElMessage.error(result?.message || '扫码登录失败')
+  }
+}
+
 // ===== 管理员登录 =====
 async function handleAdminLogin() {
   if (!adminForm.loginInput || !adminForm.password) {
@@ -335,9 +390,9 @@ async function handleAdminLogin() {
 
 async function handleRegister() {
   const { email, password, confirmPassword, code } = registerForm
-  if (!agreed.value) {
+  if (!allAgreed()) {
     agreeWarn.value = true
-    registerError.value = '请先阅读并勾选同意《用户服务协议》和《隐私政策》'
+    registerError.value = '请先分别勾选同意两份协议，并确认年龄与监护人同意'
     return
   }
   if (!email || !password || !code) {
@@ -364,7 +419,11 @@ async function handleRegister() {
     email: email,
     password: password,
     code: code,
-    nickname: ''
+    nickname: '',
+    agreed_service: true,
+    agreed_privacy: true,
+    adult_confirmed: true,
+    legal_version: LEGAL_VERSION
   })
 
   registerLoading.value = false
@@ -375,7 +434,9 @@ async function handleRegister() {
     registerForm.password = ''
     registerForm.confirmPassword = ''
     registerForm.code = ''
-    agreed.value = false
+    agreeService.value = false
+    agreePrivacy.value = false
+    agreeAdult.value = false
     agreeWarn.value = false
     // 切换到登录 Tab
     setTimeout(() => {
@@ -523,6 +584,18 @@ onUnmounted(() => {
 }
 
 /* 管理员 Tab 标签样式 */
+.login-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.login-tab-label i {
+  font-size: 13px;
+  opacity: 0.72;
+}
+.login-tabs :deep(.el-tabs__item.is-active) .login-tab-label i {
+  opacity: 1;
+}
 .admin-tab-label {
   display: inline-flex;
   align-items: center;

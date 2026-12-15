@@ -31,6 +31,15 @@ export function deletePost(postId, userId) {
   return request.delete(`/community/post/${postId}`, { params: { user_id: userId } }).then(res => res.data)
 }
 
+/** 发评论。低信誉用户的评论会进待审，返回体里可能带 status='pending'。 */
+export function createComment(postId, userId, content, parentId = '') {
+  const payload = { content }
+  if (parentId) payload.parent_id = parentId
+  return request.post(`/community/post/${postId}/comment`, payload,
+    { params: { user_id: userId } }
+  ).then(res => res.data)
+}
+
 // ============================================================
 // 2. 点赞 / 收藏
 // ============================================================

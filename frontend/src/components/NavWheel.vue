@@ -40,6 +40,7 @@
 // 旋转 = 整体平移槽位（CSS transition 平滑），支持按钮/滚轮。
 // 点击任意可见图标直接跳转；中间图标下方显示名称标签。
 import { ref, computed } from 'vue'
+import { iconPath } from '@/utils/icons'
 
 const props = defineProps({
   items: { type: Array, default: () => [] }   // {to, icon, label, active, badgeCount}
@@ -91,8 +92,6 @@ function onWheel(e) {
   rotate(e.deltaY > 0 ? 1 : -1)
 }
 
-const iconBase = '/assets/icons/sidebar/'
-function iconPath(name) { return iconBase + name }
 </script>
 
 <style scoped>

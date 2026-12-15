@@ -1,18 +1,64 @@
+# =====================================================================
+# 基智 · 仓库上传分类规则
+# 只上传：源代码、SQL、测试、静态资源、文档源文件、依赖清单、.env.example
+# 不上传：密钥 / 本地配置、生产运行产物、构建产物、本地工具链、临时脚本
+# =====================================================================
+
+# ----- 一、密钥与本地配置（关键文件，不上传）-----
 .env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
+.claude/
+.vercel/
+frontend/.vercel/
+.idea/workspace.xml
+
+# ----- 二、生产运行产物 / 安装包 / 上传文件（不上传）-----
+backend/static/downloads/
+backend/tmp_ai/
+frontend/tmp_ai/
+backend/data/upload_tmp/
+backend/uploads/
+backend/logs/
+frontend/logs/
+*.log
+*.bak
+*.bak-*
+*.orig
+*.tmp
+
+# ----- 三、构建产物 / 依赖 / 缓存（不上传）-----
 __pycache__/
+*.pyc
+*.pyo
 .venv/
 venv/
-*.pyc
+.pytest_cache/
+.mypy_cache/
+node_modules/
+frontend/dist/
+frontend/dist-ssr/
+*.tsbuildinfo
 .DS_Store
+Thumbs.db
 
-# 内部文档与工作日志，不公开
-PROJECT_SUMMARY.md
-PROJECT_LOG.md
-SYSTEM_MANUAL.md
-WORKFLOW_STANDARD.md
-AGENT_AUDIT.md
-agent_center_design.md
-message_center_design.md
-logs/
-# 游戏本体约 171MB，GitHub 单文件超限；部署时单独上传到服务器
-backend/static/downloads/jizhi-game-*.exe
+# ----- 四、本地工具链（体积大，各自安装，不上传）-----
+backend/utils/jdk/
+backend/utils/mingw/
+
+# ----- 五、临时脚本 / 测试输出（不上传）-----
+backend/shoot.py
+backend/shot_ids.json
+backend/scripts/test_speech.wav
+frontend/_sweep.py
+frontend/_sweep_surface.py
+frontend/gen_plan_resp.json
+frontend/gen_plan_test.json
+frontend/routes.json

@@ -14,12 +14,13 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from logging_config import logger
 
-from . import store
+from . import events, store
 from .conditions import check as check_condition
 from .models import Node, RunContext, Workflow
 
@@ -110,6 +111,9 @@ async def _run_node(node: Node, ctx: RunContext) -> Any:
         raise TimeoutError(f"运行预算已耗尽（{ctx.budget.deadline_s}s）")
 
     agent_key = node.agent or node.tool
+    step_started = time.monotonic()
+    events.emit_nowait("step/start", {"node": node.key, "agent": agent_key},
+                       node_key=node.key, agent_key=agent_key)
     step_id = await store.add_step(
         ctx.run_id, node.key, agent_key, "running",
         input_data={"node": node.key, "agent": agent_key},
@@ -124,25 +128,102 @@ async def _run_node(node: Node, ctx: RunContext) -> Any:
         async with _GLOBAL_SEM:
             async with _sem_for(agent_key):
                 output = await asyncio.wait_for(runner(ctx, node), timeout=node.timeout_s)
-        await store.update_step(
-            step_id, status="completed", output=output, ended_at=_now(),
-            degraded=bool(isinstance(output, dict) and output.get("degraded")))
+        degraded = bool(isinstance(output, dict) and output.get("degraded"))
+        latency_ms = int((time.monotonic() - step_started) * 1000)
+        step_fields: dict[str, Any] = {
+            "status": "completed", "output": output, "ended_at": _now(),
+            "degraded": degraded,
+        }
+        if node.tool:
+            step_fields["tool_calls"] = [{
+                "tool": node.tool, "status": "completed",
+                "latency_ms": latency_ms,
+            }]
+        await store.update_step(step_id, **step_fields)
         await store.add_message(
             ctx.run_id, ctx.next_seq(), agent_key, node.to_agent,
             _kind_of(agent_key), _summary_of(output), output,
             confidence=(output or {}).get("confidence") if isinstance(output, dict) else None,
             refs=(output or {}).get("refs") if isinstance(output, dict) else None,
         )
+        events.emit_nowait(
+            "step/end",
+            {"status": "completed", "degraded": degraded,
+             "latency_ms": latency_ms,
+             "summary": _summary_of(output)},
+            node_key=node.key, agent_key=agent_key)
+        if node.tool:
+            events.emit_nowait(
+                "tool/call",
+                {"tool": node.tool, "status": "completed",
+                 "latency_ms": latency_ms,
+                 "summary": _summary_of(output)},
+                node_key=node.key, agent_key=agent_key)
+        # 验收事件（2026-12-02）：所有 verifier / 规则校验节点统一在这里落一条
+        # `verify/result`，不再让每个 runner 各写一遍；payload 由纯函数折叠。
+        if agent_key in ("verifier", "exam_verifier") or node.tool in (
+                "rule.check", "schema.check"):
+            from .verification import build_verify_event
+            events.emit_nowait(
+                "verify/result", build_verify_event(output, agent_key=agent_key),
+                node_key=node.key, agent_key=agent_key)
         logger.info(f"[runtime] {ctx.run_id[:8]} node={node.key} ok "
                     f"({(datetime.now(timezone.utc) - datetime.fromisoformat(started)).total_seconds():.1f}s)")
         return output
     except asyncio.CancelledError:
-        await store.update_step(step_id, status="failed", ended_at=_now(),
-                                output={"error": "cancelled"})
+        latency_ms = int((time.monotonic() - step_started) * 1000)
+        fields = {
+            "status": "failed", "ended_at": _now(),
+            "output": {"error": "cancelled"},
+        }
+        if node.tool:
+            fields["tool_calls"] = [{
+                "tool": node.tool, "status": "cancelled",
+                "latency_ms": latency_ms,
+            }]
+        await store.update_step(step_id, **fields)
+        events.emit_nowait(
+            "step/end",
+            {"status": "cancelled", "latency_ms": latency_ms},
+            node_key=node.key, agent_key=agent_key)
+        if node.tool:
+            events.emit_nowait(
+                "tool/call",
+                {"tool": node.tool, "status": "cancelled",
+                 "latency_ms": latency_ms},
+                node_key=node.key, agent_key=agent_key)
         raise
     except Exception as e:
-        await store.update_step(step_id, status="failed", ended_at=_now(),
-                                output={"error": str(e)[:500]})
+        latency_ms = int((time.monotonic() - step_started) * 1000)
+        fields: dict[str, Any] = {
+            "status": "failed", "ended_at": _now(),
+            "output": {"error": str(e)[:500]},
+        }
+        if node.tool:
+            fields["tool_calls"] = [{
+                "tool": node.tool, "status": "failed",
+                "latency_ms": latency_ms, "error": str(e)[:500],
+            }]
+        await store.update_step(step_id, **fields)
+        events.emit_nowait(
+            "step/end",
+            {"status": "failed", "optional": bool(node.optional),
+             "latency_ms": latency_ms,
+             "error": str(e)[:500]},
+            node_key=node.key, agent_key=agent_key)
+        if node.tool:
+            events.emit_nowait(
+                "tool/call",
+                {"tool": node.tool, "status": "failed",
+                 "latency_ms": latency_ms, "error": str(e)[:500]},
+                node_key=node.key, agent_key=agent_key)
+        if agent_key in ("verifier", "exam_verifier") or node.tool in (
+                "rule.check", "schema.check"):
+            from .verification import build_verify_event
+            events.emit_nowait(
+                "verify/result",
+                build_verify_event(None, agent_key=agent_key, error=str(e)[:500]),
+                node_key=node.key, agent_key=agent_key)
         if node.optional:
             logger.info(f"[runtime] {ctx.run_id[:8]} node={node.key} 可选节点失败: {e}")
             return {"error": str(e)[:500], "skipped": True}
@@ -160,6 +241,38 @@ async def execute(workflow: Workflow, ctx: RunContext) -> dict:
     nodes = workflow.node_map()
     status = {k: "pending" for k in nodes}
     tasks: dict[str, asyncio.Task] = {}
+    started = time.monotonic()
+    final_status = "failed"
+    final_error = ""
+    # 断点续跑（2026-12-02）：预载已完成节点，直接视为 done，不再重跑。
+    resumed_nodes: list[str] = []
+    for key in sorted(ctx.resume_done or ()):
+        node = nodes.get(key)
+        if not node or key not in ctx.resume_state:
+            continue
+        status[key] = "done"
+        ctx.state[key] = ctx.resume_state[key]
+        resumed_nodes.append(key)
+    event_token = events.bind_run(ctx.run_id)
+    events.emit_nowait("run/start", {
+        "workflow_key": workflow.key,
+        "mode": ctx.mode,
+        "input_keys": sorted((ctx.input or {}).keys()),
+        "resumed_nodes": resumed_nodes,
+    })
+    # 续跑节点补一条 skipped step + 事件，保证新 run 的轨迹能看出哪些是断点。
+    for key in resumed_nodes:
+        node = nodes[key]
+        agent_key = node.agent or node.tool
+        step_id = await store.add_step(
+            ctx.run_id, key, agent_key, "skipped",
+            input_data={"resumed": True})
+        await store.update_step(
+            step_id, status="skipped", output=ctx.resume_state[key],
+            ended_at=_now())
+        events.emit_nowait(
+            "step/end", {"status": "skipped", "resumed": True},
+            node_key=key, agent_key=agent_key)
     register_context(ctx)
 
     try:
@@ -190,12 +303,14 @@ async def execute(workflow: Workflow, ctx: RunContext) -> dict:
 
             done, _ = await asyncio.wait(tasks.values(),
                                          return_when=asyncio.FIRST_COMPLETED)
+            completed_any = False
             for key, task in list(tasks.items()):
                 if task not in done:
                     continue
                 try:
                     ctx.state[key] = task.result()
                     status[key] = "done"
+                    completed_any = True
                 except asyncio.CancelledError:
                     status[key] = "cancelled"
                     raise
@@ -209,20 +324,41 @@ async def execute(workflow: Workflow, ctx: RunContext) -> dict:
                         raise
                 finally:
                     tasks.pop(key, None)
+            # 检查点（2026-12-02）：每完成一个节点更新已完成列表。
+            # 只存节点 key + 时间，不复制状态；续跑时从 agent_run_steps 的
+            # output 还原（见 routers/agents.py `_checkpoint_resume`）。
+            if completed_any:
+                await store.update_run(ctx.run_id, checkpoint={
+                    "done_nodes": sorted(
+                        k for k, v in status.items() if v == "done"),
+                    "workflow_key": workflow.key,
+                    "updated_at": _now(),
+                })
 
         output = ctx.state.get(workflow.final_key) \
             or ctx.state.get("aggregate") or ctx.state.get("conductor") \
             or {"state": {k: v for k, v in ctx.state.items() if k != "errors"}}
+        final_status = "completed"
         return {"status": "completed", "output": output, "error": None}
 
     except asyncio.CancelledError:
+        final_status, final_error = "cancelled", "用户取消"
         for t in tasks.values():
             t.cancel()
         return {"status": "cancelled", "output": ctx.state, "error": "用户取消"}
     except Exception as e:
+        final_status, final_error = "failed", str(e)[:800]
         for t in tasks.values():
             t.cancel()
         logger.warning(f"[runtime] {ctx.run_id[:8]} 工作流失败: {e}")
         return {"status": "failed", "output": ctx.state, "error": str(e)[:800]}
     finally:
+        events.emit_nowait("run/end", {
+            "status": final_status,
+            "error": final_error,
+            "latency_ms": int((time.monotonic() - started) * 1000),
+            "nodes": {k: v for k, v in status.items()},
+        })
+        events.unbind(event_token)
+        # 事件由后台 writer 异步落库；不在这里 await flush，避免给 run 收尾加延迟。
         unregister_context(ctx.run_id)

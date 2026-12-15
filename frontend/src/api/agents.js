@@ -57,8 +57,36 @@ export function resumeRun(runId, userId) {
   return request.post(`/agents/runs/${runId}/resume`, null, { params: { user_id: userId } }).then(res => res.data)
 }
 
-export function retryRun(runId, userId) {
-  return request.post(`/agents/runs/${runId}/retry`, null, { params: { user_id: userId } }).then(res => res.data)
+export function retryRun(runId, userId, fromCheckpoint = false) {
+  return request.post(`/agents/runs/${runId}/retry`, null, {
+    params: {
+      user_id: userId,
+      ...(fromCheckpoint ? { from_checkpoint: true } : {}),
+    },
+  }).then(res => res.data)
+}
+
+export function forkRun(runId, userId, untilNode) {
+  return request.post(`/agents/runs/${runId}/fork`, null, {
+    params: { user_id: userId, until_node: untilNode },
+  }).then(res => res.data)
+}
+
+export function getRunComparison(runId, userId) {
+  return request.get(`/agents/runs/${runId}/comparison`, {
+    params: { user_id: userId },
+  }).then(res => res.data)
+}
+
+export function getRunEventHistory(runId, userId, { afterId = 0, beforeId = 0, limit = 200 } = {}) {
+  return request.get(`/agents/runs/${runId}/events/history`, {
+    params: {
+      user_id: userId,
+      limit,
+      ...(afterId ? { after_id: afterId } : {}),
+      ...(beforeId ? { before_id: beforeId } : {}),
+    },
+  }).then(res => res.data)
 }
 
 export function deleteRun(runId, userId) {

@@ -60,10 +60,44 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  // ===== 扫码登录：轮询 approved 后拿到的就是登录接口同款扁平对象 =====
+  async function loginWithQr(res) {
+    if (!res || !res.id || !res.access_token) {
+      return { success: false, message: '扫码登录失败：缺少登录凭证' }
+    }
+    token.value = res.access_token
+    user.value = {
+      id: res.id,
+      email: res.email,
+      nickname: res.nickname,
+      user_account: res.user_account,
+      avatar_url: res.avatar_url,
+      bio: res.bio,
+      learning_stage: res.learning_stage || '',
+      grade: res.grade || '',
+      major: res.major || '',
+      learning_goal: res.learning_goal || '',
+      difficulty_preference: res.difficulty_preference || '',
+      learning_style: res.learning_style || '',
+      daily_study_time: res.daily_study_time || '',
+      is_admin: res.is_admin || false,
+      role: res.role || 'user'
+    }
+    setToken(res.access_token)
+    setUser(user.value)
+    try {
+      await updateStatus(res.id, 'online')
+    } catch (e) {
+      console.error('更新在线状态失败:', e)
+    }
+    useThemeStore().loadFromAccount(res.id).catch(() => {})
+    return { success: true, user: user.value }
+  }
+
   // ===== 注册（✅ 改为接收对象参数，含 code） =====
   async function register(data) {
     try {
-      const res = await apiRegister(data.email, data.password, data.code, data.nickname || '')
+      const res = await apiRegister(data)
       if (res.success) {
         return { success: true }
       }
@@ -155,6 +189,7 @@ export const useAuthStore = defineStore('auth', () => {
     isLoggedIn,
     needsOnboarding,
     login,
+    loginWithQr,
     register,
     logout,
     setUserStatus,

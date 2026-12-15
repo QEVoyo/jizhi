@@ -1,0 +1,819 @@
+{
+  "version": "1.6",
+  "date": "2026-12-14",
+  "competition": "第二十届全国大学生软件创新大赛",
+  "track": "AI 赋能学习生产力——面向移动终端的场景创新",
+  "scope": {
+    "primary": [
+      "课堂与现场记录",
+      "学习过程反馈",
+      "多设备协同"
+    ],
+    "extended": [
+      "个人学习资料（P9 课程资料库 MVP）",
+      "协作创作（P10 小组项目空间 MVP）"
+    ],
+    "deferred": [
+      "多语言内容",
+      "海外本地场景"
+    ],
+    "note": "方向二、五本期做 MVP；完整语义检索、知识图谱、实时共同编辑、审批流后续。"
+  },
+  "principles": [
+    "移动优先：P0 功能必须在一部真实手机上完成",
+    "复用优先：复用 /classroom、ASR、题库、计划、评估，不另起炉灶",
+    "闭环优先：每个阶段结束都能演示一个完整用户场景",
+    "证据优先：每个结论都有测试、截图、指标或用户原话",
+    "自动化优先：代码、测试、文档、构建自动；人只做必须人做的事",
+    "范围冻结：本期不做多语言、协作、海外与完整手写识别"
+  ],
+  "phases": [
+    {
+      "id": "P0",
+      "name": "基线与范围冻结",
+      "gate": "G0 基线测试全绿",
+      "automation": "auto+human"
+    },
+    {
+      "id": "P1",
+      "name": "移动采集 MVP",
+      "gate": "G1 30 分钟真机采集",
+      "automation": "auto+human"
+    },
+    {
+      "id": "P2",
+      "name": "纠错工作台",
+      "gate": "G2 注入错误可修正",
+      "automation": "auto"
+    },
+    {
+      "id": "P3",
+      "name": "学习闭环",
+      "gate": "G3 端到端可演示",
+      "automation": "auto"
+    },
+    {
+      "id": "P4",
+      "name": "多设备续接",
+      "gate": "G4 手机到 PC 往返",
+      "automation": "auto+human"
+    },
+    {
+      "id": "P5",
+      "name": "端云协同与弱网",
+      "gate": "G5 飞行模式不丢数据",
+      "automation": "auto+human"
+    },
+    {
+      "id": "P6",
+      "name": "真机与部署",
+      "gate": "G6 线上真机全流程",
+      "automation": "human"
+    },
+    {
+      "id": "P7",
+      "name": "用户验证",
+      "gate": "G7 数据与结论",
+      "automation": "human"
+    },
+    {
+      "id": "P8",
+      "name": "材料与提交",
+      "gate": "G8 清单全部勾选",
+      "automation": "auto+human"
+    },
+    {
+      "id": "P9",
+      "name": "课程资料库（方向二）",
+      "gate": "G9 3 课程 / 20 资料 / 检索引用 / 版本",
+      "automation": "auto+human"
+    },
+    {
+      "id": "P10",
+      "name": "小组项目空间（方向五）",
+      "gate": "G10 3 人项目端到端",
+      "automation": "auto+human"
+    },
+    {
+      "id": "V",
+      "name": "视觉资产（并行）",
+      "gate": "G-V 风格板 + 2 样稿 + 全量 QA",
+      "automation": "auto+human"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "B01",
+      "phase": "P1",
+      "title": "class_sessions v2 迁移：course、status、version、source、corrections、terms",
+      "deps": [],
+      "acceptance": "SQL 幂等；本地与生产库可执行",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "B02",
+      "phase": "P1",
+      "title": "草稿会话接口（draft）",
+      "deps": [
+        "B01"
+      ],
+      "acceptance": "创建返回 id 与版本",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "B03",
+      "phase": "P2",
+      "title": "会话更新接口（PATCH，带版本）",
+      "deps": [
+        "B02"
+      ],
+      "acceptance": "版本冲突返回 409",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "B04",
+      "phase": "P2",
+      "title": "重生成接口（reanalyze）",
+      "deps": [
+        "B03"
+      ],
+      "acceptance": "修正后笔记使用新术语",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "B05",
+      "phase": "P2",
+      "title": "版本快照表与接口",
+      "deps": [
+        "B03"
+      ],
+      "acceptance": "可列出、可回滚",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "B06",
+      "phase": "P1",
+      "title": "课堂 ASR WebSocket 鉴权与配额",
+      "deps": [],
+      "acceptance": "无 token 拒绝；配额生效",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "B07",
+      "phase": "P5",
+      "title": "批量 ASR 接口（/classroom/asr）",
+      "deps": [
+        "B06"
+      ],
+      "acceptance": "分片转写顺序正确",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "B08",
+      "phase": "P5",
+      "title": "音频分片上传与断点续传",
+      "deps": [
+        "B01"
+      ],
+      "acceptance": "重复上传不产生重复记录",
+      "mode": "auto",
+      "status": "pending"
+    },
+    {
+      "id": "B09",
+      "phase": "P2",
+      "title": "后端测试：迁移、接口、冲突、降级",
+      "deps": [
+        "B01",
+        "B02",
+        "B03",
+        "B04",
+        "B05",
+        "B06",
+        "B07",
+        "B08"
+      ],
+      "acceptance": "pytest 全过",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "F01",
+      "phase": "P1",
+      "title": "Flutter classroom 模块骨架与路由",
+      "deps": [],
+      "acceptance": "入口可进；返回正常",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "F02",
+      "phase": "P1",
+      "title": "录制页：计时、波形、实时转写、暂停继续",
+      "deps": [
+        "F01"
+      ],
+      "acceptance": "30 分钟不崩",
+      "mode": "auto",
+      "status": "pending"
+    },
+    {
+      "id": "F03",
+      "phase": "P1",
+      "title": "连续 ASR 模式：关闭静音自动收尾",
+      "deps": [
+        "F02"
+      ],
+      "acceptance": "静音 10 秒不结束",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "F04",
+      "phase": "P1",
+      "title": "拍照采幻灯片/板书与压缩、透视校正",
+      "deps": [
+        "F01"
+      ],
+      "acceptance": "照片带 ts_ms 入库",
+      "mode": "auto",
+      "status": "pending"
+    },
+    {
+      "id": "F05",
+      "phase": "P1",
+      "title": "本地 WAV 落盘与崩溃恢复",
+      "deps": [
+        "F02"
+      ],
+      "acceptance": "强杀后恢复草稿",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "F06",
+      "phase": "P5",
+      "title": "离线队列与恢复补传",
+      "deps": [
+        "F05",
+        "B07",
+        "B08"
+      ],
+      "acceptance": "飞行模式不丢数据",
+      "mode": "auto",
+      "status": "pending"
+    },
+    {
+      "id": "F07",
+      "phase": "P2",
+      "title": "笔记结果页：提纲、逐页、转写、照片",
+      "deps": [
+        "F01"
+      ],
+      "acceptance": "数据与后端一致",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "F08",
+      "phase": "P2",
+      "title": "纠错编辑器：段编辑、合并、拆分、时间",
+      "deps": [
+        "F07",
+        "B03"
+      ],
+      "acceptance": "保存后重开一致",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "F09",
+      "phase": "P2",
+      "title": "页面管理：排序、删除、合并、重拍",
+      "deps": [
+        "F07"
+      ],
+      "acceptance": "页面变化触发重生成提示",
+      "mode": "auto",
+      "status": "pending"
+    },
+    {
+      "id": "F10",
+      "phase": "P2",
+      "title": "标错重生成与版本回滚",
+      "deps": [
+        "F08",
+        "B04",
+        "B05"
+      ],
+      "acceptance": "旧版本可回看",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "F11",
+      "phase": "P3",
+      "title": "学习闭环：出题、题集、计划、掌握度",
+      "deps": [
+        "F07"
+      ],
+      "acceptance": "端到端可演示",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "F12",
+      "phase": "P4",
+      "title": "跨端打开与冲突提示",
+      "deps": [
+        "F07",
+        "B03"
+      ],
+      "acceptance": "手机到 PC 往返一致",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "W01",
+      "phase": "P4",
+      "title": "Web 打开课堂会话、纠错、导出",
+      "deps": [
+        "B03"
+      ],
+      "acceptance": "build 通过；两端一致",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "T01",
+      "phase": "P2",
+      "title": "Flutter widget test：采集、纠错、跨端、弱网",
+      "deps": [
+        "F01",
+        "F02",
+        "F03",
+        "F04",
+        "F05",
+        "F06",
+        "F07",
+        "F08",
+        "F09",
+        "F10",
+        "F11",
+        "F12"
+      ],
+      "acceptance": "analyze 无新增；test 全过",
+      "mode": "auto",
+      "status": "pending"
+    },
+    {
+      "id": "D01",
+      "phase": "P8",
+      "title": "更新 SYSTEM_MANUAL、PROJECT_LOG、日志、CHANGELOG",
+      "deps": [
+        "T01",
+        "W01"
+      ],
+      "acceptance": "文档链生成",
+      "mode": "auto",
+      "status": "pending"
+    },
+    {
+      "id": "D02",
+      "phase": "P8",
+      "title": "更新技术报告、白皮书与本流程 PDF",
+      "deps": [
+        "D01"
+      ],
+      "acceptance": "PDF 生成且页数正常",
+      "mode": "auto",
+      "status": "pending"
+    },
+    {
+      "id": "H01",
+      "phase": "P6",
+      "title": "真机测试：Android 权限、后台、锁屏、弱网",
+      "deps": [
+        "T01"
+      ],
+      "acceptance": "30 分钟真机通过",
+      "mode": "human",
+      "status": "pending"
+    },
+    {
+      "id": "H02",
+      "phase": "P6",
+      "title": "部署：同步仓库、路由对比、线上烟测",
+      "deps": [
+        "B09",
+        "W01"
+      ],
+      "acceptance": "线上 60 分钟通过",
+      "mode": "human",
+      "status": "pending"
+    },
+    {
+      "id": "H03",
+      "phase": "P7",
+      "title": "用户研究：15 人、2 至 3 个课堂",
+      "deps": [
+        "H02"
+      ],
+      "acceptance": "报告与数据齐全",
+      "mode": "human",
+      "status": "pending"
+    },
+    {
+      "id": "H04",
+      "phase": "P8",
+      "title": "演示视频与 PPT 拍摄",
+      "deps": [
+        "H03"
+      ],
+      "acceptance": "视频可播放；PPT 定稿",
+      "mode": "human",
+      "status": "pending"
+    },
+    {
+      "id": "H05",
+      "phase": "P8",
+      "title": "比赛提交与答辩彩排",
+      "deps": [
+        "H04"
+      ],
+      "acceptance": "清单勾选；两次彩排",
+      "mode": "human",
+      "status": "pending"
+    },
+    {
+      "id": "K01",
+      "phase": "P9",
+      "title": "课程 / 资料 / 版本 / 链接表与 RLS",
+      "deps": [],
+      "acceptance": "SQL 幂等；权限不被放开",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "K02",
+      "phase": "P9",
+      "title": "课程 CRUD",
+      "deps": [
+        "K01"
+      ],
+      "acceptance": "创建 / 编辑 / 归档",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "K03",
+      "phase": "P9",
+      "title": "资料上传 + doc_ingest + hash 去重",
+      "deps": [
+        "K01"
+      ],
+      "acceptance": "20MB 内 60 秒；重复不新建",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "K04",
+      "phase": "P9",
+      "title": "AI 元数据：标题 / 课程 / 摘要 / 标签 / 知识点",
+      "deps": [
+        "K03"
+      ],
+      "acceptance": "80% 自动归类；失败可手改",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "K05",
+      "phase": "P9",
+      "title": "资料列表 / 详情 / 版本接口",
+      "deps": [
+        "K03"
+      ],
+      "acceptance": "详情含版本与关联",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "K06",
+      "phase": "P9",
+      "title": "全文搜索与筛选",
+      "deps": [
+        "K05"
+      ],
+      "acceptance": "关键词命中课件页；首屏 2 秒内",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "K07",
+      "phase": "P9",
+      "title": "资料与课堂 / 题目 / 知识点关联",
+      "deps": [
+        "K05"
+      ],
+      "acceptance": "至少 10 条关联",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "K08",
+      "phase": "P9",
+      "title": "版本对比与差异摘要",
+      "deps": [
+        "K05"
+      ],
+      "acceptance": "两版可看差异",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "K09",
+      "phase": "P9",
+      "title": "课程资料库页面（Flutter / Web）",
+      "deps": [
+        "K02",
+        "K06"
+      ],
+      "acceptance": "3 课程 / 20 资料可操作",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "K10",
+      "phase": "P9",
+      "title": "课程资料库测试与验收",
+      "deps": [
+        "K09"
+      ],
+      "acceptance": "搜索 / 版本 / 权限全过",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "G01",
+      "phase": "P10",
+      "title": "项目 / 成员 / 条目 / 评论 / 任务 / 版本 / 活动表与 RLS",
+      "deps": [],
+      "acceptance": "SQL 幂等",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "G02",
+      "phase": "P10",
+      "title": "项目 CRUD + 成员邀请 / 角色",
+      "deps": [
+        "G01"
+      ],
+      "acceptance": "owner / editor / viewer",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "G03",
+      "phase": "P10",
+      "title": "共享条目与权限",
+      "deps": [
+        "G02"
+      ],
+      "acceptance": "viewer 不能改",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "G04",
+      "phase": "P10",
+      "title": "评论 + @ + 通知",
+      "deps": [
+        "G03"
+      ],
+      "acceptance": "评论出现在活动流",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "G05",
+      "phase": "P10",
+      "title": "AI 讨论提炼：决策 / 待办 / 负责人",
+      "deps": [
+        "G04"
+      ],
+      "acceptance": "10 条→3 决策 + 3 待办；可编辑",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "G06",
+      "phase": "P10",
+      "title": "任务看板 + 评论转任务",
+      "deps": [
+        "G05"
+      ],
+      "acceptance": "指派 / 状态 / 来源",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "G07",
+      "phase": "P10",
+      "title": "成果草稿 + 版本快照",
+      "deps": [
+        "G03"
+      ],
+      "acceptance": "2 版可对比",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "G08",
+      "phase": "P10",
+      "title": "活动流",
+      "deps": [
+        "G04"
+      ],
+      "acceptance": "时间线完整",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "G09",
+      "phase": "P10",
+      "title": "项目空间页面：列表 / 首页 / 讨论 / 任务 / 成果",
+      "deps": [
+        "G02",
+        "G03",
+        "G04",
+        "G05",
+        "G06",
+        "G07",
+        "G08"
+      ],
+      "acceptance": "3 人端到端",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "G10",
+      "phase": "P10",
+      "title": "权限与验收测试",
+      "deps": [
+        "G09"
+      ],
+      "acceptance": "越权 0",
+      "mode": "auto",
+      "status": "done"
+    },
+    {
+      "id": "V01",
+      "phase": "V",
+      "title": "风格板 + 参考包",
+      "deps": [],
+      "acceptance": "用户确认",
+      "mode": "human",
+      "status": "pending"
+    },
+    {
+      "id": "V02",
+      "phase": "V",
+      "title": "提示词 + 2 个样稿（KH / TS）",
+      "deps": [
+        "V01"
+      ],
+      "acceptance": "风格一致",
+      "mode": "human",
+      "status": "pending"
+    },
+    {
+      "id": "V03",
+      "phase": "V",
+      "title": "KH 10 个图标生成 / 抠图",
+      "deps": [
+        "V02"
+      ],
+      "acceptance": "48px 可读",
+      "mode": "auto+human",
+      "status": "pending"
+    },
+    {
+      "id": "V04",
+      "phase": "V",
+      "title": "TS 10 个图标生成 / 抠图",
+      "deps": [
+        "V02"
+      ],
+      "acceptance": "48px 可读",
+      "mode": "auto+human",
+      "status": "pending"
+    },
+    {
+      "id": "V05",
+      "phase": "V",
+      "title": "5 张底图 / 空状态",
+      "deps": [
+        "V02"
+      ],
+      "acceptance": "明暗底可用",
+      "mode": "auto+human",
+      "status": "pending"
+    },
+    {
+      "id": "V06",
+      "phase": "V",
+      "title": "manifest + 明暗底 QA",
+      "deps": [
+        "V03",
+        "V04",
+        "V05"
+      ],
+      "acceptance": "无缺图 / 无光晕",
+      "mode": "auto+human",
+      "status": "pending"
+    }
+  ],
+  "human_gates": [
+    {
+      "id": "H01",
+      "reason": "权限、后台、锁屏、厂商省电策略无法在模拟器完全复现",
+      "fallback": "模拟器加录屏演示；标注未真机验证"
+    },
+    {
+      "id": "H02",
+      "reason": "需要服务器权限与生产变更审批",
+      "fallback": "本地演示环境加内网穿透；提前录制视频"
+    },
+    {
+      "id": "H03",
+      "reason": "需要真实学生与真实课堂",
+      "fallback": "5 至 8 人试点；明确样本限制"
+    },
+    {
+      "id": "H04",
+      "reason": "需要真实画面与讲解",
+      "fallback": "屏幕录制加旁白；补现场演示"
+    },
+    {
+      "id": "H05",
+      "reason": "需要比赛平台账号与最终确认",
+      "fallback": "顺延到截止前；优先保 P0"
+    },
+    {
+      "id": "H06",
+      "reason": "视觉风格是主观判断，必须由用户/团队确认",
+      "fallback": "先用现有 resource-lib / community 图标占位；标注待替换"
+    }
+  ],
+  "metrics": [
+    {
+      "name": "字错率 CER",
+      "target": "持续下降；课程术语另算"
+    },
+    {
+      "name": "术语准确率",
+      "target": "不低于 90%"
+    },
+    {
+      "name": "整理耗时",
+      "target": "比手工节省 50% 以上"
+    },
+    {
+      "name": "任务完成率",
+      "target": "90% 以上"
+    },
+    {
+      "name": "7 天回访",
+      "target": "50% 以上"
+    },
+    {
+      "name": "单节课成本",
+      "target": "不超过 2 元（不含存储与人工）"
+    },
+    {
+      "name": "资料检索",
+      "target": "搜索首屏 2 秒内；引用可回到原文位置"
+    },
+    {
+      "name": "协作推进",
+      "target": "3 人小组 10 条讨论→至少 3 决策 + 3 待办"
+    },
+    {
+      "name": "权限隔离",
+      "target": "越权访问 0 次；viewer 不能改"
+    },
+    {
+      "name": "资产一致",
+      "target": "20 图标同一光向、同一色板；48px 可读"
+    }
+  ]
+}

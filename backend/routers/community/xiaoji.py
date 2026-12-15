@@ -458,6 +458,44 @@ async def send_xiaoji_message_stream(
     return StreamingResponse(generate(), media_type="text/event-stream")
 
 
+class ReasoningBody(BaseModel):
+    question: str = ""
+    answer: str = ""
+
+
+@router.post("/xiaoji/reasoning-summary")
+async def xiaoji_reasoning_summary(
+        data: ReasoningBody,
+        current_user: str = Depends(get_current_user),
+        _quota=Depends(ai_quota_gate("xiaoji_chat"))):
+    """「查看思路」：按需把一次回答整理成 2-4 句思路摘要。
+
+    只用于辅导/讲解场景；考试、测评、校验类任务由前端不出入口。
+    摘要不展示原始 CoT，也不回灌到后续对话。
+    """
+    answer = (data.answer or "").strip()
+    if not answer:
+        raise HTTPException(status_code=400, detail="缺少回答内容")
+    from services.xiaoji_reasoning import (
+        build_prompt, clean_summary, parse_structured, structured_summary,
+    )
+    prompt = build_prompt(data.question or "", answer)
+    try:
+        raw = await asyncio.to_thread(
+            call_qwen, [{"role": "user", "content": prompt}],
+            0.2, settings.QWEN_CHAT_MODEL, "xiaoji_reasoning")
+    except Exception as e:
+        logger.info(f"[xiaoji] 整理思路失败: {e}")
+        raise HTTPException(status_code=503, detail="思路整理暂时不可用，请稍后再试")
+    structured = parse_structured(raw)
+    if structured is None:
+        logger.info("[xiaoji] 思路结构化解析失败，走纯文本兜底")
+        summary = clean_summary(raw)
+    else:
+        summary = structured_summary(structured)
+    return {"summary": summary, "structured": structured}
+
+
 @router.post("/xiaoji/agent-generate")
 async def xiaoji_agent_generate(
         user_id: str = Query(...),
@@ -917,6 +955,195 @@ _EVAL_QUESTION_PROMPT = """你是一位资深学习导师，请从4个维度评�
 
 请用温暖、鼓励的语气，像朋友一样自然。不要直接给答案，要引导用户思考。
 """
+
+
+_EVAL_STEPS_PROMPT = """你是小基，正在陪用户把一道题从头到尾过一遍。
+请严格输出一个 JSON 对象，不要加 markdown 围栏或额外解释。
+
+【题目信息】
+标题：{question_title}
+内容：{question_content}
+题型：{question_type}
+难度：{difficulty}
+正确答案：{correct_answer}
+原解析：{explanation}
+
+JSON 结构：
+{{
+  "read": {{"summary": "一句话概括题意", "content": "读取题目：考什么、已知什么、要求什么、容易忽略的陷阱"}},
+  "solve": {{"summary": "一句话概括思路", "content": "做题中：解题思路、关键步骤、推理过程；先讲思路再落到答案"}},
+  "verify": {{"summary": "一句话概括怎么验证", "content": "验证答案：把候选答案代回题目/检查条件，指出常见错误"}},
+  "explain": {{"summary": "一句话概括最终解析", "content": "整理解析：最终答案、易错点、同类题方法"}},
+  "answer": "最终答案（没有就写空串）",
+  "knowledge_points": ["知识点1", "知识点2"],
+  "reply": "对用户说的简短总结（40-80 字，温暖自然）"
+}}
+
+规则：
+- 不要编造题目没有的条件；不确定就明说不确定。
+- 「做题中」要展示思路，不要只给结论；「整理解析」再收束。
+- 语气像学习伙伴，不要长篇说教。
+"""
+
+_EVAL_STEP_DEFS = (
+    ("read", "读取题目"),
+    ("solve", "做题中"),
+    ("verify", "验证答案"),
+    ("explain", "整理解析"),
+)
+
+
+def _build_eval_steps(raw: str, correct_answer: str = "") -> dict:
+    """把模型输出解析成稳定的四步结构；失败时退化为单步原文。"""
+    from utils.ai_json import extract_object
+    try:
+        parsed = extract_object(raw)
+    except Exception:
+        parsed = {}
+    if not isinstance(parsed, dict):
+        parsed = {}
+    steps = []
+    for key, title in _EVAL_STEP_DEFS:
+        item = parsed.get(key)
+        if isinstance(item, str):
+            item = {"summary": "", "content": item}
+        if not isinstance(item, dict):
+            continue
+        summary = str(item.get("summary") or "").strip()
+        content = str(item.get("content") or "").strip()
+        if not summary and not content:
+            continue
+        steps.append({
+            "key": key,
+            "title": title,
+            "summary": summary,
+            "content": content,
+        })
+    if not steps:
+        steps = [{
+            "key": "explain",
+            "title": "整理解析",
+            "summary": "小基没能整理出分步解析",
+            "content": (raw or "")[:2000],
+        }]
+        parsed = {"reply": "这道题我读到了，但结构化解析没整理好；先把原始想法给你。"}
+
+    answer = str(parsed.get("answer") or "").strip()
+    if not answer and correct_answer not in ("", "未提供"):
+        answer = correct_answer
+    kps = parsed.get("knowledge_points")
+    knowledge_points = ([str(x).strip() for x in kps if str(x).strip()]
+                        if isinstance(kps, list) else [])
+    reply = str(parsed.get("reply") or "").strip()
+    if not reply:
+        reply = "我把这道题按读取、做题、验证、解析四步过了一遍，点开每一步看细节。"
+    return {
+        "steps": steps,
+        "answer": answer,
+        "knowledge_points": knowledge_points,
+        "reply": reply,
+    }
+
+
+@router.post("/xiaoji/evaluate-question-steps")
+async def xiaoji_evaluate_question_steps(
+    user_id: str = Query(...),
+    data: dict = Body(...),
+    current_user: str = Depends(get_current_user),
+):
+    """结构化过题：读取题目 → 做题中 → 验证答案 → 整理解析。
+
+    Flutter 端拿 steps 渲染可点击的分步卡；网页端仍可用旧版 4 维度接口。
+    """
+    verify_user_match(user_id, current_user)
+    question = data.get("question") or {}
+    if not question:
+        raise HTTPException(status_code=400, detail="请提供题目")
+
+    question_title = question.get("title", "")
+    question_content = (question.get("question_content")
+                        or question.get("title", ""))
+    question_type = question.get("question_type", "未知")
+    difficulty = question.get("difficulty_score", 5)
+    correct_answer = question.get("answer", "未提供")
+    explanation = question.get("explanation", "")
+
+    headers = {
+        "apikey": settings.SUPABASE_KEY,
+        "Authorization": f"Bearer {settings.SUPABASE_KEY}",
+    }
+    nickname = "同学"
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            res = await client.get(
+                f"{settings.SUPABASE_URL}/rest/v1/profiles",
+                headers=headers,
+                params={"id": f"eq.{user_id}", "select": "nickname", "limit": "1"},
+            )
+        if res.status_code == 200 and isinstance(res.json(), list) and res.json():
+            nickname = res.json()[0].get("nickname") or "同学"
+    except Exception:
+        pass
+
+    prompt = _EVAL_STEPS_PROMPT.format(
+        question_title=question_title,
+        question_content=question_content,
+        question_type=question_type,
+        difficulty=difficulty,
+        correct_answer=correct_answer,
+        explanation=explanation,
+    )
+    messages = [
+        {"role": "system",
+         "content": f"你是小基，一个温暖幽默的学习伙伴。用户叫「{nickname}」。"},
+        {"role": "user", "content": prompt},
+    ]
+    model = getattr(settings, "QWEN_REASON_MODEL", "qwen-plus")
+    try:
+        raw = await asyncio.to_thread(
+            call_qwen, messages, temperature=0.35, model=model, purpose="xiaoji_eval_steps")
+    except Exception as e:
+        logger.info(f"[xiaoji] 结构化过题调用失败: {e}")
+        raise HTTPException(status_code=502, detail="小基刚刚走神了，请稍后再试")
+
+    result = _build_eval_steps(raw, correct_answer)
+    reply = result["reply"]
+
+    try:
+        payload = {
+            "type": "step_eval",
+            "steps": result["steps"],
+            "answer": result["answer"],
+            "knowledge_points": result["knowledge_points"],
+        }
+        insert = {
+            "user_id": user_id,
+            "role": "assistant",
+            "content": reply,
+            "is_evaluation": True,
+            "kind": "evaluate",
+        }
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            res = await client.post(
+                f"{settings.SUPABASE_URL}/rest/v1/xiaoji_messages",
+                headers={**headers, "Content-Type": "application/json",
+                         "Prefer": "return=minimal"},
+                json={**insert, "payload": payload},
+            )
+            if res.status_code >= 300:
+                # 旧库没有 payload 列（SQL 未执行）→ 回退只存文本，不影响聊天
+                logger.info(
+                    f"[xiaoji] 过题卡 payload 落库被拒({res.status_code})，回退纯文本")
+                await client.post(
+                    f"{settings.SUPABASE_URL}/rest/v1/xiaoji_messages",
+                    headers={**headers, "Content-Type": "application/json",
+                             "Prefer": "return=minimal"},
+                    json=insert,
+                )
+    except Exception as e:
+        logger.info(f"[xiaoji] 结构化过题消息落库失败（不影响返回）: {e}")
+
+    return result
 
 
 @router.post("/xiaoji/evaluate-question")

@@ -19,6 +19,7 @@ from openai import OpenAI
 from config import settings
 from logging_config import logger
 from utils import gen_audit, llm_usage
+from agents.runtime import events as run_events
 
 _PROVIDER = "qwen"
 
@@ -49,8 +50,12 @@ def call_qwen(messages, temperature=0.7, model=None, purpose="unknown"):
         gen_audit.note_fail(provider=_PROVIDER, model=used, purpose=purpose,
                             started=started, error=e)
         raise
-    content = response.choices[0].message.content
-    llm_usage.add(_PROVIDER, used, getattr(response, "usage", None))
+    message = response.choices[0].message
+    content = message.content
+    run_events.emit_thinking(
+        _PROVIDER, used, purpose,
+        getattr(message, "reasoning_content", "") or "")
+    llm_usage.add(_PROVIDER, used, getattr(response, "usage", None), purpose=purpose)
     gen_audit.note_ok(provider=_PROVIDER, model=used, purpose=purpose,
                       started=started, output=content)
     return content
@@ -61,6 +66,7 @@ def call_qwen_stream(messages, temperature=0.7, model=None, purpose="unknown"):
     used = model or settings.QWEN_CHAT_MODEL
     started = time.perf_counter()
     buf: list = []
+    reasoning_buf: list = []
     try:
         client = _client()
         response = client.chat.completions.create(
@@ -79,19 +85,30 @@ def call_qwen_stream(messages, temperature=0.7, model=None, purpose="unknown"):
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
-            if delta and delta.content:
+            if not delta:
+                continue
+            rc = getattr(delta, "reasoning_content", None)
+            if rc:
+                reasoning_buf.append(rc)
+            if delta.content:
                 buf.append(delta.content)
                 yield delta.content
     except GeneratorExit:
         # 消费方提前断开（用户切页面 / 关掉对话框）—— 模型那边已经烧过一次，要记。
+        run_events.emit_thinking(
+            _PROVIDER, used, purpose, "".join(reasoning_buf), aborted=True)
         gen_audit.note_ok(provider=_PROVIDER, model=used, purpose=purpose,
                           started=started, output="".join(buf),
                           detail={"aborted": True})
         raise
     except Exception as e:
+        run_events.emit_thinking(
+            _PROVIDER, used, purpose, "".join(reasoning_buf), aborted=True)
         gen_audit.note_fail(provider=_PROVIDER, model=used, purpose=purpose,
                             started=started, error=e)
         raise
+    run_events.emit_thinking(
+        _PROVIDER, used, purpose, "".join(reasoning_buf))
     gen_audit.note_ok(provider=_PROVIDER, model=used, purpose=purpose,
                       started=started, output="".join(buf))
 
@@ -121,8 +138,12 @@ def call_qwen_vision(image_url, prompt="请描述这张图片的内容", tempera
         gen_audit.note_fail(provider=_PROVIDER, model=used, purpose=purpose,
                             started=started, error=e)
         raise
-    content = response.choices[0].message.content
-    llm_usage.add(_PROVIDER, used, getattr(response, "usage", None))
+    message = response.choices[0].message
+    content = message.content
+    run_events.emit_thinking(
+        _PROVIDER, used, purpose,
+        getattr(message, "reasoning_content", "") or "")
+    llm_usage.add(_PROVIDER, used, getattr(response, "usage", None), purpose=purpose)
     gen_audit.note_ok(provider=_PROVIDER, model=used, purpose=purpose,
                       started=started, output=content)
     return content

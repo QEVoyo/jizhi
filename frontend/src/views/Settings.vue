@@ -1196,12 +1196,12 @@ const notifSettings = reactive({
 const notifItems = [
   { key: 'chat_enabled', label: '好友消息', color: '#3B82F6', desc: '私信、好友请求与通过' },
   { key: 'social_enabled', label: '社区互动', color: '#E6A23C', desc: '点赞、收藏、评论、回复' },
-  { key: 'learning_enabled', label: '学习', color: '#67C23A', desc: '出题、批改、讲解视频、掌握度、每日推荐' },
-  { key: 'plan_reminder_enabled', label: '计划提醒', color: '#F56C6C', desc: '今日任务、学习提醒、阶段切换' },
+  { key: 'learning_enabled', label: '学习', color: '#67C23A', desc: '出题、批改、讲解视频、掌握度；小基提醒（错题复习 / 好久没学 / 掌握度卡住）' },
+  { key: 'plan_reminder_enabled', label: '计划提醒', color: '#F56C6C', desc: '今日任务、学习提醒、阶段切换；计划落后 / 考试倒计时提醒' },
   { key: 'evaluation_enabled', label: '评估', color: '#8B5CF6', desc: '评估表、学情报告、磨合引擎调参' },
-  { key: 'career_enabled', label: '学程', color: '#F59E0B', desc: '任务达成、成就、段位、打卡' },
-  { key: 'todo_enabled', label: '待办', color: '#06B6D4', desc: '题集分享、反馈回复等需要你动手的' },
-  { key: 'system_enabled', label: '系统消息', color: '#64748B', desc: '公告、账号安全、处置通知' },
+  { key: 'career_enabled', label: '学程', color: '#F59E0B', desc: '任务达成、成就、段位、打卡；连击风险提醒' },
+  { key: 'todo_enabled', label: '待办', color: '#06B6D4', desc: '题集分享、反馈回复等；上传题待做提醒' },
+  { key: 'system_enabled', label: '系统消息', color: '#64748B', desc: '公告、账号安全、处置通知；质检提醒' },
 ]
 
 // 推荐依据三选一

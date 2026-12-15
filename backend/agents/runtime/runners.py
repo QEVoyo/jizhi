@@ -20,6 +20,11 @@ import httpx
 from config import settings
 from logging_config import logger
 
+from . import context as context_assembly
+from . import events
+from .context_compress import (build_memory_prompt, clean_summary,
+                               should_compress)
+from .idempotency import effect_key as make_effect_key
 from .models import Node, RunContext
 
 
@@ -152,6 +157,38 @@ async def run_planner(ctx: RunContext, node: Node) -> dict:
             ]
         except Exception as e:
             logger.info(f"[runtime] 读长期记忆失败（不影响规划）: {e}")
+        # LLM 摘要压缩（2026-12-02）：长期记忆超过 600 token 时先压成要点，
+        # 再进入装配；摘要失败/预算不足时回退为原配额截断，不阻断规划。
+        if should_compress(memory_text, 600) and ctx.budget.can_spend(calls=1):
+            ctx.budget.spend(calls=1)
+            try:
+                summary = await _qwen(build_memory_prompt(memory_text), 0.2)
+                cleaned = clean_summary(summary)
+                if cleaned:
+                    events.emit_nowait("context/compacted", {
+                        "agent_key": "planner", "purpose": "plan",
+                        "reason": "llm_summary",
+                        "source_chars": len(memory_text),
+                        "summary_chars": len(cleaned),
+                        "model": settings.QWEN_CHAT_MODEL,
+                    }, node_key=node.key, agent_key="planner")
+                    memory_text = cleaned
+            except Exception as e:
+                logger.info(f"[runtime] 长期记忆摘要失败（回退截断）: {e}")
+        # 上下文预算：长期记忆单独一段，最多 600 token；超了截断并记 manifest。
+        # 即使记忆为空也要写 manifest —— 有模型调用就应有 context/assembled 配对。
+        mem_pack = context_assembly.assemble(
+            [context_assembly.ContextSection(
+                "memory", memory_text, priority=10, quota=600)],
+            max_tokens=8000, output_reserve=0.0)
+        memory_text = mem_pack.text
+        events.emit_nowait("context/assembled", {
+            "agent_key": "planner", "purpose": "plan",
+            **mem_pack.manifest,
+        }, node_key=node.key, agent_key="planner")
+        events.emit_context_compacted(
+            mem_pack.manifest, agent_key="planner", purpose="plan",
+            node_key=node.key)
     if not inp.get("difficulty") and prefs.get("generate.difficulty") is not None:
         try:
             d = int(prefs["generate.difficulty"])
@@ -276,6 +313,41 @@ def _fake_question(i: int, plan: dict) -> dict:
     }
 
 
+def _build_generator_context(ctx: RunContext, plan: dict,
+                             base_extra: str) -> context_assembly.ContextPack:
+    """生成前的动态上下文：任务补充 + 题库同类题证据。
+
+    固定提示词仍由 `routers.questions.generate_question_core` 提供；
+    这里只装配会随任务变化的段，统一预算并产出 manifest。
+    """
+    task_lines = []
+    if plan.get("focus"):
+        task_lines.append(f"本次重点：{plan['focus']}")
+    if plan.get("success_criteria"):
+        task_lines.append(f"合格标准：{plan['success_criteria']}")
+    if base_extra:
+        task_lines.append(f"用户补充：{base_extra}")
+    evidence_lines = []
+    try:
+        items = (ctx.state.get("retrieve") or {}).get("items") or []
+    except Exception:
+        items = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        title = (it.get("title") or "").strip()
+        if title and it.get("source") in (None, "question_bank"):
+            evidence_lines.append(f"- {title[:100]}")
+        if len(evidence_lines) >= 8:
+            break
+    return context_assembly.assemble([
+        context_assembly.ContextSection(
+            "task", "\n".join(task_lines), priority=1, required=True, quota=400),
+        context_assembly.ContextSection(
+            "evidence", "\n".join(evidence_lines), priority=5, quota=500),
+    ], max_tokens=3000, output_reserve=0.0)
+
+
 async def run_generator(ctx: RunContext, node: Node) -> dict:
     if ctx.workflow_key == "exam_gen":
         from services import exam_generate
@@ -311,6 +383,18 @@ async def run_generator(ctx: RunContext, node: Node) -> dict:
     degraded = count < wanted
     sem = asyncio.Semaphore(3)
 
+    # 动态上下文（任务补充 + 题库同类题）统一装配、统一预算；
+    # 固定提示词仍在 generate_question_core 里，不在两处重复拼。
+    gen_pack = _build_generator_context(ctx, plan, extra)
+    events.emit_nowait("context/assembled", {
+        "agent_key": "generator", "purpose": "generate",
+        **gen_pack.manifest,
+    }, node_key=node.key, agent_key="generator")
+    events.emit_context_compacted(
+        gen_pack.manifest, agent_key="generator", purpose="generate",
+        node_key=node.key)
+    base_extra = gen_pack.text
+
     async def one(i: int):
         async with sem:
             ctx.check_cancelled()
@@ -322,7 +406,7 @@ async def run_generator(ctx: RunContext, node: Node) -> dict:
             return await generate_question_core(
                 ctx.user_id, plan.get("category") or "通用",
                 topic, qtype, difficulty,
-                (extra + f"（本次第 {i + 1} 题，重点：{plan.get('focus') or topic}）").strip(),
+                (base_extra + f"（本次第 {i + 1} 题，重点：{plan.get('focus') or topic}）").strip(),
                 persist=False)
 
     results = await asyncio.gather(*[one(i) for i in range(count)],
@@ -377,12 +461,24 @@ async def _run_repair(ctx: RunContext, node: Node) -> dict:
         reasons = "；".join(item.get("reasons") or [])[:300] or "未通过质检"
         extra = (base_extra + f" 上一版题目「{item.get('title') or ''}」"
                  f"未通过质检：{reasons}。请换一个角度重出，不要复用上一版题干。").strip()
+        # 修复轮同样是模型调用：单独装配一次上下文并写 manifest。
+        rep_pack = context_assembly.assemble([
+            context_assembly.ContextSection(
+                "task", extra, priority=1, required=True, quota=500),
+        ], max_tokens=1500, output_reserve=0.0)
+        events.emit_nowait("context/assembled", {
+            "agent_key": "generator", "purpose": "repair",
+            **rep_pack.manifest,
+        }, node_key=node.key, agent_key="generator")
+        events.emit_context_compacted(
+            rep_pack.manifest, agent_key="generator", purpose="repair",
+            node_key=node.key)
         try:
             from routers.questions import generate_question_core
             ctx.budget.spend(calls=1)
             q = await generate_question_core(
                 ctx.user_id, plan.get("category") or "通用",
-                topic, qtype, difficulty, extra, persist=False)
+                topic, qtype, difficulty, rep_pack.text, persist=False)
             # 只用于 persist 阶段对账：修复后的题对应哪道首轮失败项。
             q["_repair_of"] = item.get("title") or ""
             repaired.append(q)
@@ -437,21 +533,19 @@ def _verify_one(q: dict) -> list[str]:
     return reasons
 
 
-_SEMANTIC_PROMPT = """你是独立校验员，不负责出题。请逐题判断：
+_SEMANTIC_RULES = """你是独立校验员，不负责出题。请逐题判断：
 1. 答案是否正确，解析是否真的支持答案？
 2. 选择题是否只有一个正确选项？
 3. 题干是否自包含、没有明显歧义或常识错误？
 
-题目：
-{items}
+题目："""
 
-只输出 JSON：
-{{"results": [{{"index": 0, "ok": true, "reasons": []}}]}}
+_SEMANTIC_CONTRACT = """只输出 JSON：
+{"results": [{"index": 0, "ok": true, "reasons": []}]}
 
 规则：
 - 拿不准就判 ok=false，并写清原因；宁可错杀，不要让坏题进库。
-- index 对应上面的编号。
-"""
+- index 对应上面的编号。"""
 
 
 async def _run_semantic_verify(ctx: RunContext, node: Node) -> dict:
@@ -489,7 +583,23 @@ async def _run_semantic_verify(ctx: RunContext, node: Node) -> dict:
             f"选项：{json.dumps(opts, ensure_ascii=False) if opts else '无'}\n"
             f"答案：{q.get('answer')}\n"
             f"解析：{q.get('explanation') or ''}")
-    prompt = _SEMANTIC_PROMPT.format(items="\n\n".join(blocks))
+    # 语义复核同样走上下文装配器：规则（稳定）+ 题目（动态）+ 输出契约（稳定）。
+    sem_pack = context_assembly.assemble([
+        context_assembly.ContextSection(
+            "system", _SEMANTIC_RULES, priority=0, required=True),
+        context_assembly.ContextSection(
+            "task", "\n\n".join(blocks), priority=1, required=True, quota=3500),
+        context_assembly.ContextSection(
+            "output_contract", _SEMANTIC_CONTRACT, priority=2, required=True),
+    ], max_tokens=6000, output_reserve=0.0)
+    events.emit_nowait("context/assembled", {
+        "agent_key": "verifier", "purpose": "semantic_verify",
+        **sem_pack.manifest,
+    }, node_key=node.key, agent_key="verifier")
+    events.emit_context_compacted(
+        sem_pack.manifest, agent_key="verifier", purpose="semantic_verify",
+        node_key=node.key)
+    prompt = sem_pack.text
     try:
         from utils.ai_json import extract_object
         ctx.budget.spend(calls=1)
@@ -610,6 +720,34 @@ async def _question_title_exists(user_id: str, title: str) -> bool:
         return False
 
 
+async def _question_effect_exists(user_id: str, effect_key: str) -> bool:
+    """按 `questions.verification->>effect_key` 查重（2026-12-02）。
+
+    查不到/字段不可用时返回 False，继续走标题查重，不阻断落库。
+    """
+    if not user_id or not effect_key:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            res = await client.get(
+                f"{settings.SUPABASE_URL}/rest/v1/questions",
+                headers={
+                    "apikey": settings.SUPABASE_KEY,
+                    "Authorization": f"Bearer {settings.SUPABASE_KEY}",
+                },
+                params={"user_id": f"eq.{user_id}",
+                        "verification->>effect_key": f"eq.{effect_key}",
+                        "select": "id", "limit": "1"})
+        if res.status_code == 200:
+            return isinstance(res.json(), list) and bool(res.json())
+        if res.status_code in (400, 404):
+            logger.info("[runtime] effect_key 查重不可用（HTTP %s），"
+                        "回退标题查重", res.status_code)
+    except Exception as e:
+        logger.info(f"[runtime] effect_key 查重失败（回退标题查重）: {e}")
+    return False
+
+
 async def run_persist(ctx: RunContext, node: Node) -> dict:
     """把通过校验的题真正写入题库。
 
@@ -643,6 +781,7 @@ async def run_persist(ctx: RunContext, node: Node) -> dict:
         return {
             "questions": [q for _, q in merged],
             "dropped": dropped,
+            "deduped": [],
             "persisted": 0,
             "first_pass": len(first.get("passed") or []),
             "repaired": len(retry.get("passed") or []),
@@ -652,20 +791,28 @@ async def run_persist(ctx: RunContext, node: Node) -> dict:
             "refs": [],
         }
 
-    saved, save_failed = [], []
+    saved, save_failed, deduped = [], [], []
     from routers.questions import save_generated_question
     topic_fallback = ((ctx.state.get("plan") or {}).get("topic")
                       or ctx.input.get("topic") or "")
     for round_no, q in merged:
         try:
             title = (q.get("title") or "").strip()
+            # 幂等键（2026-12-02）：重试/续跑/分叉重跑时按内容键拦住重复落库。
+            key = make_effect_key(ctx.user_id, q, topic_fallback)
+            if await _question_effect_exists(ctx.user_id, key):
+                deduped.append({"title": title[:100], "effect_key": key})
+                continue
             if await _question_title_exists(ctx.user_id, title):
-                save_failed.append({"title": title, "reasons": ["题库已有同题"]})
+                deduped.append({"title": title[:100], "reasons": ["题库已有同题"]})
                 continue
             out = await save_generated_question(
                 ctx.user_id, q, origin="team_run",
                 verification={"passed": True, "round": round_no,
-                              "checked_by": "verifier"},
+                              "checked_by": "verifier",
+                              "effect_key": key,
+                              "run_id": ctx.run_id,
+                              "node_key": node.key},
                 topic_fallback=topic_fallback)
             if out.get("id"):
                 saved.append(out)
@@ -678,15 +825,17 @@ async def run_persist(ctx: RunContext, node: Node) -> dict:
     first_pass = len(first.get("passed") or [])
     repaired = len(retry.get("passed") or [])
     dropped_all = dropped + save_failed
+    ok_total = len(saved) + len(deduped)
     return {
         "questions": saved,
         "dropped": dropped_all,
+        "deduped": deduped,
         "persisted": len(saved),
         "first_pass": first_pass,
         "repaired": repaired,
         "summary": (f"落库 {len(saved)} 道（首轮 {first_pass}、修复后 {repaired}；"
-                    f"丢弃 {len(dropped_all)}）"),
-        "confidence": round(len(saved) / max(1, len(saved) + len(dropped_all)), 2),
+                    f"已存在 {len(deduped)}；丢弃 {len(dropped_all)}）"),
+        "confidence": round(ok_total / max(1, ok_total + len(dropped_all)), 2),
         "refs": [q.get("id") for q in saved if q.get("id")],
     }
 
@@ -710,6 +859,8 @@ async def run_conductor(ctx: RunContext, node: Node) -> dict:
         or ver.get("passed") or []
     failed = (persist.get("dropped") if isinstance(persist, dict) else None) \
         or ver.get("failed") or []
+    deduped = ((persist.get("deduped") if isinstance(persist, dict) else None)
+               or [])
     gen_failed = gen.get("failed") or []
     first_pass = (persist or {}).get("first_pass")
     repaired = (persist or {}).get("repaired") or 0
@@ -717,9 +868,16 @@ async def run_conductor(ctx: RunContext, node: Node) -> dict:
     if passed:
         message = (f"我出了 {len(passed)} 道题，都过了质检并已入库"
                    + (f"（其中 {repaired} 道是修复后通过的）" if repaired else "")
+                   + (f"；另有 {len(deduped)} 道已在题库，没有重复写入"
+                      if deduped else "")
                    + (f"；{len(failed)} 道未通过已丢弃（{_first_reason(failed)}）"
                       if failed else "")
                    + "。先做这几道？")
+    elif deduped:
+        message = (f"这轮 {len(deduped)} 道题已经在题库里，我没有重复写入"
+                   + (f"；{len(failed)} 道未通过已丢弃（{_first_reason(failed)}）"
+                      if failed else "")
+                   + "。直接做这些题就行。")
     elif failed:
         message = (f"这轮 {len(failed)} 道都没过质检：{_first_reason(failed)}。"
                    f"我没把坏题塞给你，换我重出一轮？")
@@ -730,12 +888,14 @@ async def run_conductor(ctx: RunContext, node: Node) -> dict:
         "message": message,
         "questions": passed,
         "dropped": failed,
+        "deduped": deduped,
         "generation_failed": gen_failed,
         "plan": plan,
         "verification": {
             "first_pass": first_pass,
             "repaired": repaired,
             "dropped": len(failed),
+            "deduped": len(deduped),
             "persisted": len(passed),
         },
         "confidence": (persist or {}).get("confidence") or ver.get("confidence"),
@@ -796,30 +956,25 @@ _DEBATE_ROLES = {
     },
 }
 
-_DEBATE_SPEAK_PROMPT = """你是学习平台的「{name}」。现在开一场调参圆桌，你只代表自己的视角。
+_DEBATE_SPEAK_HEAD = """你是学习平台的「{name}」。现在开一场调参圆桌，你只代表自己的视角。
 
 【你的职责】
 {role}
 
-【证据包】（只使用这里的事实，不要编造）
-{evidence}
+【证据包】（只使用这里的事实，不要编造）"""
 
-【当前参数】
-{prefs}
-
-要求：
+_DEBATE_SPEAK_CONTRACT = """要求：
 1. 先给一句立场（stance），再用 2–4 条短句说明依据（points）。
 2. 每条依据尽量引用证据里的数字或事实；写进 evidence_used。
 3. 如果你认为该调参数，放进 proposal.changes；不调就留空。
 4. 不要输出 Markdown，不要客套话。
 5. 只输出 JSON：
-{{"stance": "一句话立场",
+{"stance": "一句话立场",
   "points": ["依据1", "依据2"],
   "evidence_used": ["证据1"],
-  "proposal": {{"changes": [{{"agent_key": "plan", "param_key": "tasks", "from": 6, "to": 5, "reason": "..."}}], "actions": []}},
+  "proposal": {"changes": [{"agent_key": "plan", "param_key": "tasks", "from": 6, "to": 5, "reason": "..."}], "actions": []},
   "confidence": 0.0,
-  "summary": "给消息流看的一句话"}}
-"""
+  "summary": "给消息流看的一句话"}"""
 
 _DEBATE_JUDGE_PROMPT = """你是调参圆桌的主控 Judge。四个角色已经发言，现在由你裁决。
 
@@ -941,11 +1096,30 @@ async def _run_debater(ctx: RunContext, role_key: str) -> dict:
             "confidence": 0.0, "summary": f"{role['name']}：预算不足，跳过",
         }
     ctx.budget.spend(calls=1)
-    prompt = _DEBATE_SPEAK_PROMPT.format(
-        name=role["name"], role=role["role"],
-        evidence=json.dumps(evidence, ensure_ascii=False)[:6000],
-        prefs=json.dumps(prefs, ensure_ascii=False)[:1500],
-    )
+    # 圆桌发言也走上下文装配器：角色约束（稳定）+ 证据（可裁剪）+ 参数 + 输出契约。
+    debate_pack = context_assembly.assemble([
+        context_assembly.ContextSection(
+            "system", _DEBATE_SPEAK_HEAD.format(
+                name=role["name"], role=role["role"]),
+            priority=0, required=True),
+        context_assembly.ContextSection(
+            "evidence", json.dumps(evidence, ensure_ascii=False),
+            priority=5, quota=2200),
+        context_assembly.ContextSection(
+            "prefs", "【当前参数】\n" + json.dumps(prefs, ensure_ascii=False),
+            priority=6, quota=500),
+        context_assembly.ContextSection(
+            "output_contract", _DEBATE_SPEAK_CONTRACT,
+            priority=1, required=True),
+    ], max_tokens=6000, output_reserve=0.0)
+    events.emit_nowait("context/assembled", {
+        "agent_key": role_key, "purpose": "debate",
+        **debate_pack.manifest,
+    }, node_key=role_key, agent_key=role_key)
+    events.emit_context_compacted(
+        debate_pack.manifest, agent_key=role_key, purpose="debate",
+        node_key=role_key)
+    prompt = debate_pack.text
     try:
         from utils.ai_json import extract_object
         raw = await _qwen(prompt, 0.4, getattr(settings, "QWEN_REASON_MODEL", "qwen-plus"))

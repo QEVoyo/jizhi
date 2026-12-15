@@ -6,15 +6,23 @@ import { isDesktop } from '@/desktop'
 
 const routes = [
   {
+    // 2026-12-09：落地页先下掉，根路径直接进登录；
+    // 已登录用户由守卫转到首页 / 引导。
     path: '/',
-    name: 'Landing',
-    component: () => import('@/views/Landing.vue'),
-    meta: { requiresAuth: false }
+    redirect: '/login'
   },
   {
     path: '/login',
     name: 'Login',
     component: () => import('@/views/Login.vue'),
+    meta: { requiresAuth: false }
+  },
+  {
+    // 分享外链：免登录打开，题目可作答 / 漫画可翻页 / 视频可播放
+    // （2026-12-11；后端 GET /share/{token} 负责脱敏）
+    path: '/s/:token',
+    name: 'Share',
+    component: () => import('@/views/SharePage.vue'),
     meta: { requiresAuth: false }
   },
   {
@@ -28,13 +36,6 @@ const routes = [
     name: 'Home',
     component: () => import('@/views/Home.vue'),
     meta: { requiresAuth: true }
-  },
-  {
-    // 校园（2026-11-15）：桌面版启动《龙之城堡》游戏本体；网页端只做说明/下载
-    path: '/campus',
-    name: 'Campus',
-    component: () => import('@/views/Campus.vue'),
-    meta: { requiresAuth: false }
   },
   {
     path: '/profile',
@@ -296,6 +297,31 @@ const routes = [
     component: () => import('@/views/VideoDetail.vue'),
     meta: { requiresAuth: true }
   },
+  // ===== 漫画库（2026-11-23：知识点级竖屏漫画）=====
+  {
+    path: '/comic-square',
+    name: 'ComicSquare',
+    component: () => import('@/views/ComicSquare.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/comic/book/:id',
+    name: 'ComicBook',
+    component: () => import('@/views/ComicBook.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/comic/section/:id',
+    name: 'ComicSectionReader',
+    component: () => import('@/views/ComicReader.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/comic/:id',
+    name: 'ComicReader',
+    component: () => import('@/views/ComicReader.vue'),
+    meta: { requiresAuth: true }
+  },
   {
     path: '/api-center',
     name: 'ApiCenter',
@@ -318,6 +344,18 @@ const routes = [
     path: '/wordbook',
     name: 'Wordbook',
     component: () => import('@/views/Wordbook.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/classroom',
+    name: 'Classroom',
+    component: () => import('@/views/Classroom.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/classroom/history',
+    name: 'ClassroomHistory',
+    component: () => import('@/views/ClassroomHistory.vue'),
     meta: { requiresAuth: true }
   },
   {

@@ -117,7 +117,7 @@ watch(
 // ===== Element Plus 按需加载 =====
 // 落地页和两个协议页不用任何 el-* 组件，先不加载 Element Plus；
 // 其它路由在渲染前 await 一次（只加载一次），避免首屏白等 340KB gzip。
-const LIGHT_ROUTES = new Set(['/', '/agreement', '/privacy', '/campus'])
+const LIGHT_ROUTES = new Set(['/agreement', '/privacy'])
 router.beforeEach(async (to, from, next) => {
   if (LIGHT_ROUTES.has(to.path)) return next()
   try {

@@ -122,7 +122,7 @@
         :post="post"
         @like="handleLike"
         @collect="handleCollect"
-        @comment="toggleComment"
+        @comment-posted="handleCommentPosted"
         @user-click="goUserProfile"
         @report="handleReport"
         @delete="handleDelete"
@@ -339,8 +339,12 @@ function handleCollect(post) {
   })
 }
 
-function toggleComment(postId) {
-  // 由 PostCard 组件处理
+function handleCommentPosted({ postId, comment }) {
+  const p = posts.value.find(x => x.id === postId)
+  if (!p || !comment) return
+  if (!Array.isArray(p.comments)) p.comments = []
+  p.comments.push(comment)
+  p.comment_count = (p.comment_count || 0) + 1
 }
 
 function goUserProfile(userId) {

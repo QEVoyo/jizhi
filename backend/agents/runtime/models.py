@@ -108,6 +108,10 @@ class RunContext:
     cancelled: bool = False
     seq: int = 0
     mode: str = "auto"
+    # 断点续跑（2026-12-02）：已完成节点的 key 与输出。
+    # 只对新建的续跑 run 生效；普通 run 为空，行为不变。
+    resume_done: set[str] = field(default_factory=set)
+    resume_state: dict[str, Any] = field(default_factory=dict)
 
     def next_seq(self) -> int:
         self.seq += 1

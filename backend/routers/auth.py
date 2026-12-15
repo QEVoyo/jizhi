@@ -3,15 +3,20 @@ from pydantic import BaseModel
 from typing import Optional
 from config import settings
 import asyncio
+import base64
+import hashlib
+import hmac
 import httpx
+import io
+import random
+import secrets
 import time
 import uuid
-import random
 from PIL import Image
-import io
+import qrcode
 from utils.email import send_verification_code_email
 from utils.auth_middleware import get_current_user, verify_user_match, verify_user_match_logged
-from services.supabase import get_supabase_headers, get_supabase_service_headers
+from services.supabase import db, get_supabase_headers, get_supabase_service_headers
 from utils.rate_limit import check_rate_limit
 from utils.client_ip import get_client_ip
 from logging_config import logger
@@ -226,13 +231,144 @@ async def send_verification_code(email: str, request: Request):
 
 
 # ============================================================
+# 忘记密码 / 重置密码（2026-12-10）
+# ============================================================
+class ResetPasswordRequest(BaseModel):
+    email: str
+    code: str
+    new_password: str
+
+
+@router.post("/reset-password")
+async def reset_password(req: ResetPasswordRequest, request: Request):
+    """邮箱验证码重置密码。
+
+    和注册共用 email_verification_codes：验证码一次性、10 分钟过期；
+    校验通过后用 service_role 调 Supabase Admin API 改密码，最后才标记已使用。
+    """
+    client_ip = _ip_key(request)
+    email = (req.email or "").strip()
+    code = (req.code or "").strip()
+    password = req.new_password or ""
+
+    check_rate_limit(
+        f"reset:{client_ip}:{email}",
+        max_requests=5,
+        window_seconds=60,
+        error_message="重置尝试过于频繁，请稍后重试",
+    )
+    if not email or "@" not in email:
+        raise HTTPException(status_code=400, detail="请填写正确的邮箱")
+    if len(password) < 6:
+        raise HTTPException(status_code=400, detail="新密码至少 6 位")
+    if len(password) > 72:
+        raise HTTPException(status_code=400, detail="新密码不能超过 72 位")
+    if not settings.SUPABASE_SERVICE_ROLE_KEY:
+        raise HTTPException(status_code=503, detail="服务器未配置密码重置能力")
+
+    headers = get_supabase_service_headers()
+    async with httpx.AsyncClient(timeout=25.0) as client:
+        # 1. 校验验证码（与 /register 同一张表、同一套规则）
+        code_url = f"{settings.SUPABASE_URL}/rest/v1/email_verification_codes"
+        res = await client.get(
+            code_url,
+            headers=headers,
+            params={
+                "email": f"eq.{email}",
+                "order": "created_at.desc",
+                "limit": "1",
+            },
+        )
+        if res.status_code != 200 or not res.json():
+            raise HTTPException(status_code=400, detail="请先获取验证码")
+        record = res.json()[0]
+        if record.get("code") != code:
+            raise HTTPException(status_code=400, detail="验证码错误")
+        expires_at = record.get("expires_at")
+        if expires_at and time.time() > expires_at:
+            raise HTTPException(status_code=400, detail="验证码已过期，请重新获取")
+        if record.get("used", False):
+            raise HTTPException(status_code=400, detail="验证码已使用，请重新获取")
+
+        # 2. 找用户：优先 profiles.email，兜底翻 Auth Admin 用户表
+        user_id = ""
+        profile_res = await client.get(
+            f"{settings.SUPABASE_URL}/rest/v1/profiles",
+            headers=headers,
+            params={
+                "email": f"ilike.{email}",
+                "select": "id",
+                "limit": "1",
+            },
+        )
+        if profile_res.status_code == 200 and profile_res.json():
+            user_id = str(profile_res.json()[0].get("id") or "")
+        if not user_id:
+            try:
+                users_res = await client.get(
+                    f"{settings.SUPABASE_URL}/auth/v1/admin/users",
+                    headers=headers,
+                    params={"page": 1, "per_page": 1000},
+                )
+                users = (
+                    users_res.json().get("users", [])
+                    if users_res.status_code == 200
+                    and isinstance(users_res.json(), dict)
+                    else []
+                )
+                for u in users:
+                    if str(u.get("email") or "").lower() == email.lower():
+                        user_id = str(u.get("id") or "")
+                        break
+            except Exception as exc:  # noqa: BLE001 - 兜底失败按未注册处理
+                logger.warning(f"[auth] 重置密码查 Auth 用户失败: {exc}")
+        if not user_id:
+            raise HTTPException(status_code=404, detail="该邮箱还没有注册基智账号")
+
+        # 3. 改密码（service_role Admin API）
+        upd = await client.put(
+            f"{settings.SUPABASE_URL}/auth/v1/admin/users/{user_id}",
+            headers=headers,
+            json={"password": password, "email_confirm": True},
+        )
+        if upd.status_code not in (200, 201):
+            logger.warning(
+                f"[auth] 重置密码失败({upd.status_code}): {upd.text[:200]}"
+            )
+            raise HTTPException(status_code=502, detail="重置失败，请稍后重试")
+
+        # 4. 成功后才消费验证码
+        await client.patch(
+            f"{settings.SUPABASE_URL}/rest/v1/email_verification_codes",
+            headers=headers,
+            params={"id": f"eq.{record.get('id')}"},
+            json={"used": True},
+        )
+
+    return {"success": True, "message": "密码已重置"}
+
+
+# ============================================================
 # ✅ 修改：注册接口（新增 code 字段验证）
 # ============================================================
 class RegisterRequest(BaseModel):
     email: str
     password: str
-    code: str  # ✅ 新增验证码字段
+    code: str
     nickname: str = None
+    # 2026-12-14：注册必须分别同意两份协议并确认年龄/监护人同意。
+    agreed_service: bool = False
+    agreed_privacy: bool = False
+    adult_confirmed: bool = False
+    legal_version: str = ""
+
+
+def register_consent_error(req: RegisterRequest) -> Optional[str]:
+    """注册同意的统一校验；返回错误文案，全部同意返回 None。"""
+    if not (req.agreed_service and req.agreed_privacy and req.adult_confirmed):
+        return ("请先分别勾选同意《用户服务协议》《隐私政策》，"
+                "并确认年龄与监护人同意")
+    return None
 
 
 @router.post("/register")
@@ -241,6 +377,9 @@ async def register(req: RegisterRequest, request: Request):
     client_ip = _ip_key(request)
     check_rate_limit(f"register:{client_ip}", max_requests=3, window_seconds=60,
                      error_message="注册请求过于频繁，请60秒后重试")
+    consent_error = register_consent_error(req)
+    if consent_error:
+        raise HTTPException(status_code=400, detail=consent_error)
     headers = {
         "apikey": settings.SUPABASE_KEY,
         "Authorization": f"Bearer {settings.SUPABASE_KEY}",
@@ -324,6 +463,33 @@ async def register(req: RegisterRequest, request: Request):
 
         if profile_res.status_code not in [200, 201]:
             raise HTTPException(status_code=400, detail="创建用户资料失败")
+
+        # ===== 3.5 记录协议同意（版本 / 时间 / IP / UA）=====
+        # 写在现成的 user_actions 流水里，不新增表；失败只告警，不阻断注册。
+        try:
+            consent_headers = get_supabase_service_headers()
+            consent_headers["Content-Type"] = "application/json"
+            consent_headers["Prefer"] = "return=minimal"
+            await client.post(
+                f"{settings.SUPABASE_URL}/rest/v1/user_actions",
+                headers=consent_headers,
+                json={
+                    "user_id": user_id,
+                    "action_type": "legal_consent",
+                    "metadata": {
+                        "version": req.legal_version or "unknown",
+                        "service": True,
+                        "privacy": True,
+                        "adult_confirmed": True,
+                        "source": "register",
+                        "ip": client_ip,
+                        "user_agent": request.headers.get("user-agent", "")[:300],
+                    },
+                },
+                timeout=15,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"记录协议同意失败 user={user_id}: {e}")
 
         # ===== 4. 标记验证码已使用 =====
         update_url = f"{settings.SUPABASE_URL}/rest/v1/email_verification_codes?id=eq.{record['id']}"
@@ -762,7 +928,7 @@ async def account_status(
 # ============================================================
 import secrets
 import jwt as pyjwt
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 # 内存临时存储（生产环境应换 Redis）
 _temp_user_store: dict[str, dict] = {}            # user_id → user info（Supabase 不可用时）
@@ -779,6 +945,337 @@ def _gen_jwt(user_id: str, extra: dict = None) -> str:
     if extra:
         payload.update(extra)
     return pyjwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
+
+# ============================================================
+# 扫码登录（2026-12-11）
+# ============================================================
+QR_TTL_SECONDS = 120
+
+
+class QrCreateRequest(BaseModel):
+    device_name: str = ""
+
+
+def _qr_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _qr_now_iso() -> str:
+    return _qr_now().isoformat()
+
+
+def _qr_parse_dt(raw) -> Optional[datetime]:
+    if not raw:
+        return None
+    text = str(raw).replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _qr_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _qr_login_url(qr_id: str) -> str:
+    base = (settings.FRONTEND_URL or "").strip().rstrip("/")
+    if not base or "localhost" in base or "127.0.0.1" in base:
+        base = "https://www.jizhi-learn.com"
+    return f"{base}/qr-login?token={qr_id}"
+
+
+def _qr_png_data_uri(text: str) -> str:
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=8,
+        border=2,
+    )
+    qr.add_data(text)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="black", back_color="white")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _qr_rows(resp) -> list:
+    if resp.status_code >= 300:
+        return []
+    try:
+        data = resp.json()
+    except Exception:
+        return []
+    if isinstance(data, list):
+        return [r for r in data if isinstance(r, dict)]
+    if isinstance(data, dict):
+        return [data]
+    return []
+
+
+def _qr_table_missing(resp) -> bool:
+    text = (resp.text or "").lower()
+    return (
+        resp.status_code in (404, 503)
+        or "pgrst205" in text
+        or "42p01" in text
+        or "does not exist" in text
+    )
+
+
+def _qr_raise_db(resp) -> None:
+    if _qr_table_missing(resp):
+        raise HTTPException(
+            status_code=503,
+            detail="扫码登录表不存在：请先在 Supabase SQL Editor 执行 backend/sql/qr_login.sql",
+        )
+    logger.warning(f"[qr-login] 表读写失败 {resp.status_code}: {resp.text[:200]}")
+    raise HTTPException(status_code=502, detail="扫码登录服务暂不可用，请稍后再试")
+
+
+async def _qr_find(qr_id: str) -> Optional[dict]:
+    if not qr_id or len(qr_id) < 16 or len(qr_id) > 120:
+        return None
+    rows = _qr_rows(
+        await db.select(
+            "qr_login_sessions",
+            eq={"qr_id": qr_id},
+            limit=1,
+            use_service_role=True,
+        )
+    )
+    return rows[0] if rows else None
+
+
+def _qr_expired(row: dict) -> bool:
+    expires = _qr_parse_dt(row.get("expires_at"))
+    return expires is None or expires <= _qr_now()
+
+
+async def _qr_profile_payload(user_id: str, access_token: str) -> dict:
+    profile = {}
+    rows = _qr_rows(
+        await db.select(
+            "profiles",
+            eq={"id": user_id},
+            limit=1,
+            use_service_role=True,
+        )
+    )
+    if rows:
+        profile = rows[0]
+    return {
+        "id": user_id,
+        "email": profile.get("email") or "",
+        "access_token": access_token,
+        "user_account": profile.get("user_account") or "",
+        "nickname": profile.get("nickname") or "",
+        "avatar_url": profile.get("avatar_url") or "",
+        "bio": profile.get("bio") or "",
+        "learning_stage": profile.get("learning_stage") or "",
+        "grade": profile.get("grade") or "",
+        "major": profile.get("major") or "",
+        "learning_goal": profile.get("learning_goal") or "",
+        "difficulty_preference": profile.get("difficulty_preference") or "",
+        "learning_style": profile.get("learning_style") or "",
+        "daily_study_time": profile.get("daily_study_time") or "",
+        "is_admin": profile.get("is_admin") or False,
+        "role": profile.get("role") or "user",
+    }
+
+
+async def _qr_consume(row_id: str) -> bool:
+    """原子地把 approved 行标成已消费；只有一个轮询能拿到 token。"""
+    headers = get_supabase_service_headers()
+    headers["Prefer"] = "return=representation"
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            res = await client.patch(
+                f"{settings.SUPABASE_URL}/rest/v1/qr_login_sessions"
+                f"?id=eq.{row_id}&consumed_at=is.null",
+                headers=headers,
+                json={"consumed_at": _qr_now_iso()},
+            )
+        return res.status_code < 300 and len(_qr_rows(res)) > 0
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[qr-login] 消费二维码失败: {exc}")
+        return False
+
+
+async def _qr_mark(qr_id: str, data: dict) -> None:
+    try:
+        await db.update(
+            "qr_login_sessions",
+            eq={"qr_id": qr_id},
+            data=data,
+            use_service_role=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.info(f"[qr-login] 状态更新失败（不阻塞）: {exc}")
+
+
+@router.post("/qr-login/create")
+async def qr_login_create(req: QrCreateRequest, request: Request):
+    """电脑 / 网页创建二维码；不需要登录。"""
+    ip = _ip_key(request)
+    check_rate_limit(
+        f"qr_create:{ip}",
+        max_requests=10,
+        window_seconds=60,
+        error_message="扫码登录请求过于频繁，请稍后再试",
+    )
+    qr_id = secrets.token_urlsafe(24)
+    poll_token = secrets.token_urlsafe(32)
+    expires = _qr_now() + timedelta(seconds=QR_TTL_SECONDS)
+    row = {
+        "id": str(uuid.uuid4()),
+        "qr_id": qr_id,
+        "poll_token_hash": _qr_token_hash(poll_token),
+        "status": "pending",
+        "device_name": (req.device_name or "网页版")[:60],
+        "ip": ip[:64],
+        "user_agent": (request.headers.get("user-agent") or "")[:200],
+        "created_at": _qr_now_iso(),
+        "expires_at": expires.isoformat(),
+    }
+    resp = await db.insert("qr_login_sessions", row, use_service_role=True)
+    if resp.status_code >= 300:
+        _qr_raise_db(resp)
+    qr_url = _qr_login_url(qr_id)
+    return {
+        "success": True,
+        "qr_id": qr_id,
+        "poll_token": poll_token,
+        "qr_url": qr_url,
+        "qr_image": _qr_png_data_uri(qr_url),
+        "expires_at": expires.isoformat(),
+    }
+
+
+@router.get("/qr-login/{qr_id}")
+async def qr_login_poll(qr_id: str, poll_token: str = Query(...)):
+    """电脑轮询二维码状态；poll_token 只给创建者，手机拿不到。"""
+    if not poll_token or len(poll_token) < 16:
+        raise HTTPException(status_code=404, detail="二维码不存在或已失效")
+    row = await _qr_find(qr_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="二维码不存在或已失效")
+    expected = row.get("poll_token_hash") or ""
+    if not hmac.compare_digest(expected, _qr_token_hash(poll_token)):
+        raise HTTPException(status_code=404, detail="二维码不存在或已失效")
+
+    if _qr_expired(row):
+        await _qr_mark(qr_id, {"status": "expired"})
+        return {"status": "expired"}
+
+    status = (row.get("status") or "pending").strip()
+    if status == "approved":
+        if row.get("consumed_at"):
+            return {"status": "consumed"}
+        if not await _qr_consume(row["id"]):
+            return {"status": "consumed"}
+        user_id = str(row.get("user_id") or "")
+        if not user_id:
+            return {"status": "rejected"}
+        payload = await _qr_profile_payload(user_id, _gen_jwt(user_id))
+        return {"status": "approved", **payload}
+    if status == "scanned":
+        return {
+            "status": "scanned",
+            "device_name": row.get("device_name") or "",
+            "expires_at": row.get("expires_at"),
+        }
+    return {
+        "status": status,
+        "expires_at": row.get("expires_at"),
+    }
+
+
+@router.post("/qr-login/{qr_id}/scan")
+async def qr_login_scan(
+    qr_id: str,
+    current_user: str = Depends(get_current_user),
+):
+    """手机扫码后先上报 scanned，桌面显示「已扫码，请在手机上确认」。"""
+    row = await _qr_find(qr_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="二维码不存在或已失效")
+    if _qr_expired(row):
+        await _qr_mark(qr_id, {"status": "expired"})
+        raise HTTPException(status_code=410, detail="二维码已过期，请刷新")
+    status = (row.get("status") or "pending").strip()
+    if status == "approved":
+        return {"status": "approved", "device_name": row.get("device_name") or ""}
+    if status == "rejected":
+        return {"status": "rejected", "device_name": row.get("device_name") or ""}
+    if status == "pending":
+        await _qr_mark(
+            qr_id,
+            {"status": "scanned", "scanned_at": _qr_now_iso()},
+        )
+    return {
+        "status": "scanned",
+        "device_name": row.get("device_name") or "",
+        "expires_at": row.get("expires_at"),
+        "scan_user": current_user,
+    }
+
+
+@router.post("/qr-login/{qr_id}/approve")
+async def qr_login_approve(
+    qr_id: str,
+    current_user: str = Depends(get_current_user),
+):
+    """手机确认登录；把当前手机账号绑到二维码上。"""
+    row = await _qr_find(qr_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="二维码不存在或已失效")
+    if _qr_expired(row):
+        await _qr_mark(qr_id, {"status": "expired"})
+        raise HTTPException(status_code=410, detail="二维码已过期，请刷新")
+    if row.get("consumed_at"):
+        raise HTTPException(status_code=409, detail="二维码已被使用，请刷新")
+    status = (row.get("status") or "pending").strip()
+    if status == "rejected":
+        raise HTTPException(status_code=409, detail="这次登录已取消，请刷新")
+    if status == "approved" and row.get("user_id") not in (None, "", current_user):
+        raise HTTPException(status_code=409, detail="二维码已被其他账号确认")
+    await _qr_mark(
+        qr_id,
+        {
+            "status": "approved",
+            "user_id": current_user,
+            "approved_at": _qr_now_iso(),
+        },
+    )
+    return {
+        "success": True,
+        "status": "approved",
+        "device_name": row.get("device_name") or "",
+    }
+
+
+@router.post("/qr-login/{qr_id}/reject")
+async def qr_login_reject(
+    qr_id: str,
+    current_user: str = Depends(get_current_user),
+):
+    """手机取消登录。"""
+    row = await _qr_find(qr_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="二维码不存在或已失效")
+    if row.get("consumed_at"):
+        raise HTTPException(status_code=409, detail="二维码已被使用")
+    status = (row.get("status") or "pending").strip()
+    if status == "approved":
+        raise HTTPException(status_code=409, detail="二维码已确认，不能取消")
+    await _qr_mark(qr_id, {"status": "rejected"})
+    return {"success": True, "status": "rejected"}
 
 
 # ── 微信首次登录：直接建号 ──

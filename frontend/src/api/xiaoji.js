@@ -21,6 +21,13 @@ export function sendXiaojiMessage(data) {
   }).then(res => res.data)
 }
 
+/** 查看思路：按需整理 2-4 句思路摘要（不展示原始 CoT） */
+export function getReasoningSummary(question, answer) {
+  return request.post('/community/xiaoji/reasoning-summary', { question, answer }, {
+    timeout: 60000
+  }).then(res => res.data)
+}
+
 export function xiaojiVision(data) {
   return request.post('/community/xiaoji/vision', data, {
     params: { user_id: data.user_id }
@@ -53,9 +60,17 @@ export function clearXiaojiMessages(userId) {
   // community 路由没有清空端点，用顶层 /xiaoji 的清空接口
   return request.delete(`/xiaoji/messages/${userId}`).then(res => res.data)
 }
-// ===== 评价题目 =====
+// ===== 评价题目（旧 4 维度，仅保留兼容） =====
 export function evaluateQuestion(userId, question) {
   return request.post('/community/xiaoji/evaluate-question',
+    { question },
+    { params: { user_id: userId } }
+  ).then(res => res.data)
+}
+
+// ===== 结构化过题：读取题目 → 做题中 → 验证答案 → 整理解析 =====
+export function evaluateQuestionSteps(userId, question) {
+  return request.post('/community/xiaoji/evaluate-question-steps',
     { question },
     { params: { user_id: userId } }
   ).then(res => res.data)

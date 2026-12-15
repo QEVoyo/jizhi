@@ -51,6 +51,91 @@
               <span class="os-dep-desc">前端构建工具</span>
               <span class="os-dep-license">MIT</span>
             </a>
+            <a href="https://axios-http.com/" target="_blank" class="os-dep">
+              <span class="os-dep-name">Axios</span>
+              <span class="os-dep-desc">HTTP 客户端</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://echarts.apache.org/" target="_blank" class="os-dep">
+              <span class="os-dep-name">ECharts</span>
+              <span class="os-dep-desc">学情图表与数据可视化</span>
+              <span class="os-dep-license">Apache 2.0</span>
+            </a>
+            <a href="https://github.com/parallax/jsPDF" target="_blank" class="os-dep">
+              <span class="os-dep-name">jsPDF</span>
+              <span class="os-dep-desc">报告 PDF 导出</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://html2canvas.hertzen.com/" target="_blank" class="os-dep">
+              <span class="os-dep-name">html2canvas</span>
+              <span class="os-dep-desc">页面截图导出</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- Flutter App -->
+        <div class="os-card">
+          <div class="os-card-header frontend">
+            <i class="fas fa-mobile-screen"></i>
+            <h3>Flutter App</h3>
+          </div>
+          <div class="os-card-body">
+            <a href="https://flutter.dev/" target="_blank" class="os-dep">
+              <span class="os-dep-name">Flutter / Dart</span>
+              <span class="os-dep-desc">桌面 + 手机跨端 UI</span>
+              <span class="os-dep-license">BSD-3-Clause</span>
+            </a>
+            <a href="https://pub.dev/packages/go_router" target="_blank" class="os-dep">
+              <span class="os-dep-name">GoRouter</span>
+              <span class="os-dep-desc">声明式路由与深链</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://pub.dev/packages/provider" target="_blank" class="os-dep">
+              <span class="os-dep-name">Provider</span>
+              <span class="os-dep-desc">状态管理</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://pub.dev/packages/dio" target="_blank" class="os-dep">
+              <span class="os-dep-name">Dio</span>
+              <span class="os-dep-desc">HTTP 与全局缓存/离线层</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://pub.dev/packages/media_kit" target="_blank" class="os-dep">
+              <span class="os-dep-name">media_kit</span>
+              <span class="os-dep-desc">视频播放 / 抽帧</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://pub.dev/packages/record" target="_blank" class="os-dep">
+              <span class="os-dep-name">record</span>
+              <span class="os-dep-desc">麦克风采集 / 课堂录音</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://pub.dev/packages/share_plus" target="_blank" class="os-dep">
+              <span class="os-dep-name">share_plus</span>
+              <span class="os-dep-desc">系统分享面板</span>
+              <span class="os-dep-license">BSD-3-Clause</span>
+            </a>
+            <a href="https://pub.dev/packages/mobile_scanner" target="_blank" class="os-dep">
+              <span class="os-dep-name">mobile_scanner</span>
+              <span class="os-dep-desc">扫码登录</span>
+              <span class="os-dep-license">BSD-3-Clause</span>
+            </a>
+            <a href="https://pub.dev/packages/sqflite" target="_blank" class="os-dep">
+              <span class="os-dep-name">sqflite</span>
+              <span class="os-dep-desc">本地学习资料库</span>
+              <span class="os-dep-license">BSD-3-Clause</span>
+            </a>
+            <a href="https://pub.dev/packages/file_selector" target="_blank" class="os-dep">
+              <span class="os-dep-name">file_selector</span>
+              <span class="os-dep-desc">文件选择</span>
+              <span class="os-dep-license">BSD-3-Clause</span>
+            </a>
+            <a href="https://pub.dev/packages/window_manager" target="_blank" class="os-dep">
+              <span class="os-dep-name">window_manager</span>
+              <span class="os-dep-desc">桌面窗口控制</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
           </div>
         </div>
 
@@ -91,6 +176,61 @@
               <span class="os-dep-desc">环境变量管理</span>
               <span class="os-dep-license">BSD</span>
             </a>
+            <a href="https://docs.pydantic.dev/" target="_blank" class="os-dep">
+              <span class="os-dep-name">Pydantic</span>
+              <span class="os-dep-desc">请求/响应模型校验</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://www.python-httpx.org/" target="_blank" class="os-dep">
+              <span class="os-dep-name">httpx</span>
+              <span class="os-dep-desc">异步 HTTP 客户端</span>
+              <span class="os-dep-license">BSD</span>
+            </a>
+            <a href="https://github.com/redis/redis" target="_blank" class="os-dep">
+              <span class="os-dep-name">Redis / arq</span>
+              <span class="os-dep-desc">异步任务队列（视频/漫画）</span>
+              <span class="os-dep-license">RSALv2 / SSPL · MIT</span>
+            </a>
+            <a href="https://github.com/pymupdf/PyMuPDF" target="_blank" class="os-dep">
+              <span class="os-dep-name">PyMuPDF</span>
+              <span class="os-dep-desc">PDF 文本/渲染</span>
+              <span class="os-dep-license">AGPL-3.0 / 商用</span>
+            </a>
+            <a href="https://github.com/py-pdf/pypdf" target="_blank" class="os-dep">
+              <span class="os-dep-name">pypdf</span>
+              <span class="os-dep-desc">PDF 文本层兜底</span>
+              <span class="os-dep-license">BSD-3-Clause</span>
+            </a>
+            <a href="https://github.com/python-openxml/python-docx" target="_blank" class="os-dep">
+              <span class="os-dep-name">python-docx</span>
+              <span class="os-dep-desc">Word 解析</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://github.com/scanny/python-pptx" target="_blank" class="os-dep">
+              <span class="os-dep-name">python-pptx</span>
+              <span class="os-dep-desc">PPT 解析</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://openpyxl.readthedocs.io/" target="_blank" class="os-dep">
+              <span class="os-dep-name">openpyxl</span>
+              <span class="os-dep-desc">Excel 解析</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://github.com/jpadilla/pyjwt" target="_blank" class="os-dep">
+              <span class="os-dep-name">PyJWT</span>
+              <span class="os-dep-desc">JWT 鉴权</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://github.com/lincolnloop/python-qrcode" target="_blank" class="os-dep">
+              <span class="os-dep-name">qrcode</span>
+              <span class="os-dep-desc">扫码登录二维码</span>
+              <span class="os-dep-license">BSD</span>
+            </a>
+            <a href="https://github.com/websocket-client/websocket-client" target="_blank" class="os-dep">
+              <span class="os-dep-name">websocket-client</span>
+              <span class="os-dep-desc">讯飞 ASR WebSocket</span>
+              <span class="os-dep-license">Apache 2.0</span>
+            </a>
           </div>
         </div>
 
@@ -113,12 +253,12 @@
             </a>
             <a href="https://www.aliyun.com/product/bailian" target="_blank" class="os-dep">
               <span class="os-dep-name">阿里云百炼（千问）</span>
-              <span class="os-dep-desc">小基推理 / 识图 / 语音合成 / 语音通话</span>
+              <span class="os-dep-desc">小基推理 / 识图 / TTS / 通话 / 漫画图像</span>
               <span class="os-dep-license">商用</span>
             </a>
             <a href="https://www.volcengine.com/" target="_blank" class="os-dep">
               <span class="os-dep-name">火山引擎</span>
-              <span class="os-dep-desc">豆包大模型 API</span>
+              <span class="os-dep-desc">语音合成 / Seedream 漫画插图</span>
               <span class="os-dep-license">商用</span>
             </a>
           </div>
@@ -151,10 +291,25 @@
               <span class="os-dep-desc">关系型数据库（Supabase 底层）</span>
               <span class="os-dep-license">PostgreSQL</span>
             </a>
-            <a href="https://axios-http.com/" target="_blank" class="os-dep">
-              <span class="os-dep-name">Axios</span>
-              <span class="os-dep-desc">HTTP 客户端</span>
+            <a href="https://www.docker.com/" target="_blank" class="os-dep">
+              <span class="os-dep-name">Docker</span>
+              <span class="os-dep-desc">容器化部署</span>
+              <span class="os-dep-license">Apache 2.0</span>
+            </a>
+            <a href="https://godotengine.org/" target="_blank" class="os-dep">
+              <span class="os-dep-name">Godot Engine</span>
+              <span class="os-dep-desc">《龙之城堡》游戏原型</span>
               <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://nodejs.org/" target="_blank" class="os-dep">
+              <span class="os-dep-name">Node.js</span>
+              <span class="os-dep-desc">前端构建与文档链</span>
+              <span class="os-dep-license">MIT</span>
+            </a>
+            <a href="https://vercel.com/" target="_blank" class="os-dep">
+              <span class="os-dep-name">Vercel</span>
+              <span class="os-dep-desc">网页托管与发布</span>
+              <span class="os-dep-license">SaaS</span>
             </a>
           </div>
         </div>
@@ -163,7 +318,7 @@
       <!-- 项目信息 -->
       <div class="os-footer-card">
         <h3>关于本项目</h3>
-        <p>基智（Jizhi）是一个面向大学生的一站式学习平台，集学科计划、题库训练、AI 诊断、社区交流于一体。后端使用 FastAPI + Supabase（PostgreSQL），前端 Vue 3，部署于 GitHub，项目源码和文档将逐步开放。</p>
+        <p>基智（Jizhi）是一个面向大学生的一站式学习平台，集学科计划、题库训练、AI 诊断、课堂记录、学习资料与社区交流于一体。网页端 Vue 3，App 端 Flutter（桌面 + 手机），后端 FastAPI + Supabase（PostgreSQL），并采用全局离线优先架构（内存 + 磁盘缓存、离线写队列、恢复自动刷新）。项目源码和文档将逐步开放。</p>
         <div class="os-meta">
           <span class="os-ver">v{{ appVersion }} · Beta</span>
           <span class="os-divider">|</span>

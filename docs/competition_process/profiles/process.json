@@ -1,0 +1,27 @@
+{
+  "key": "process",
+  "header": "基智 · 随堂｜AI 赋能学习生产力流程设计书",
+  "header_logo": "",
+  "header_year_prefix": false,
+  "cover_lines": [
+    {"text": "基智·随堂", "style": "cov22"},
+    {"text": "", "style": "cov20"},
+    {"text": "AI 赋能学习生产力", "style": "cov20"},
+    {"text": "项目流程设计书", "style": "cov20"},
+    {"text": "", "style": "cov18"},
+    {"text": "从网页版课堂记录原型，到移动端可修正的学习闭环", "style": "cov18"}
+  ],
+  "info_lines": [
+    {"label": "赛题", "value": "第二十届全国大学生软件创新大赛"},
+    {"label": "赛道", "value": "AI 赋能学习生产力——面向移动终端的场景创新"},
+    {"label": "版本", "value": "v1.6"},
+    {"label": "编制", "value": "基智项目组"},
+    {"label": "用途", "value": "内部流程设计 / 参赛执行基线"}
+  ],
+  "date": "2026-12-14",
+  "brief_title": "执行摘要",
+  "doc_title": "基智 · 随堂 AI 赋能学习生产力项目流程设计书",
+  "doc_author": "基智项目组",
+  "doc_subject": "项目流程设计",
+  "output": "../基智_AI赋能学习生产力_流程设计.pdf"
+}
